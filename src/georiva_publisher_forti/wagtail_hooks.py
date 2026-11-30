@@ -79,6 +79,8 @@ from django.contrib import messages
 from django.forms.models import ModelChoiceIterator
 from django.shortcuts import redirect, render
 from django.urls import path, reverse, reverse_lazy
+from django.utils import timezone
+from django.utils.formats import date_format
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_POST
@@ -98,7 +100,7 @@ from georiva.organisations.scoping import OrgScopedViewSetMixin
 
 from . import forms, history, readiness, verification
 from .area import AreaPanel, recent_item_extents
-from .models import FortiPublication
+from .models import FortiPublication, FortiPublicationBuildLog
 
 SNIPPET = "wagtailsnippets_georiva_publisher_forti_fortipublication"
 
@@ -419,6 +421,11 @@ def register_forti_admin_urls():
             name="forti_publication_queue_rebuild",
         ),
         path(
+            "forti/publication/<int:publication_pk>/builds/<int:build_pk>/",
+            build_page,
+            name="forti_publication_build",
+        ),
+        path(
             "forti/area/items/",
             area_items,
             name="forti_area_items",
@@ -559,6 +566,43 @@ def mapping_page(request, publication_pk):
         "checks_not_made": forms.CHECKS_NOT_MADE,
     }
     return render(request, "georiva_publisher_forti/mapping_page.html", context)
+
+
+def build_page(request, publication_pk, build_pk):
+    """One publish attempt or retention pass, on a page of its own.
+
+    The row exists from the moment a publish starts (core ADR 0055 §1), so this
+    page answers both "what is it doing" and "what did it do". The attempt is
+    looked up under its publication, and the publication under the active
+    organisation, so another organisation's attempt — or this organisation's
+    under the wrong publication — is not found. Read-only, so anybody who may
+    see the publication may see it. What it says is decided in :mod:`~.history`.
+    """
+    publication = _scoped_publication(request, publication_pk)
+    attempt = get_org_object_or_404(
+        request,
+        FortiPublicationBuildLog.objects.filter(publication=publication),
+        pk=build_pk,
+    )
+    build = history.build(attempt)
+    label = _("%(kind)s of %(when)s") % {
+        "kind": build.entry.kind_label,
+        "when": date_format(timezone.localtime(build.entry.started_at), "j M Y H:i"),
+    }
+
+    context = {
+        "breadcrumbs_items": [
+            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+            {"url": reverse(f"{SNIPPET}:list"), "label": _("Forti publications")},
+            {"url": inspect_url(publication), "label": publication.slug},
+            {"url": None, "label": label},
+        ],
+        "header_title": f"{label} — {publication.slug}",
+        "header_icon": "history",
+        "publication": publication,
+        "build": build,
+    }
+    return render(request, "georiva_publisher_forti/build_page.html", context)
 
 
 @require_POST

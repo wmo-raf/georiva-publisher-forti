@@ -115,7 +115,7 @@
             {% for entry in history.entries %}
                 <tr>
                     <td class="fh-when">
-                        {{ entry.started_at|date:"j M Y H:i" }}
+                        <a href="{{ entry.url }}">{{ entry.started_at|date:"j M Y H:i" }}</a>
                         <span class="fh-took">{{ entry.duration }}</span>
                     </td>
                     <td class="fh-kind">{{ entry.kind_label }}</td>
