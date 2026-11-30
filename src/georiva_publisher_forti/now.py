@@ -188,7 +188,7 @@ def _building(publication, serving: str) -> Now:
             can_republish=publication.blocked_reason() is None,
         )
     if publication.is_started_claim(claim):
-        attempt = publication.build_logs.filter(outcome=publication.build_logs.model.Outcome.RUNNING).first()
+        attempt = publication.running_attempt()
         since = attempt.started_at if attempt else publication.locked_at
         return Now(RUNNING, f"Publishing since {_when(since)}.", serving, since=since, claim=claim, attempt=attempt)
     return Now(

@@ -66,6 +66,16 @@ class NowLineTests(NowTestCase):
         self.assertEqual(line.claim, "celery-abc")
         self.assertIn("Publishing since", line.sentence)
 
+    def test_a_running_publish_carries_the_attempt_of_its_own_claim(self):
+        """Not a row left running by an earlier claim nobody completed."""
+        self.set(status=FortiPublication.Status.BUILDING, locked_by="celery-old", locked_at=timezone.now())
+        FortiPublicationBuildLog.open(self.publication, FortiPublicationBuildLog.Kind.BUILD)
+        self.set(locked_by="celery-new")
+        current = FortiPublicationBuildLog.open(self.publication, FortiPublicationBuildLog.Kind.BUILD)
+        FortiPublicationBuildLog.objects.filter(pk=current.pk).update(started_at=timezone.now() - timedelta(hours=1))
+
+        self.assertEqual(self.now().attempt, current)
+
     def test_a_claim_nobody_answers_for_is_not_called_running(self):
         """A worker restart left the row BUILDING under a dead claim, and the
         page said "being published right now". It was not."""
@@ -125,7 +135,7 @@ class NowLineTests(NowTestCase):
         FortiPublicationBuildLog.record(
             self.publication,
             FortiPublicationBuildLog.Kind.BUILD,
-            FortiPublicationBuildLog.Outcome.FAILURE,
+            FortiPublicationBuildLog.Outcome.NO_DATA,
             timezone.now(),
             error="ifs-surface has no closed run.",
         )
