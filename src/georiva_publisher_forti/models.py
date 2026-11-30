@@ -33,7 +33,7 @@ from django.db import models
 
 from georiva.core.build_discipline import BuildAttemptLog, BuildDisciplinedModel
 from georiva.core.models import Collection, visible_visibilities
-from georiva.events.models import DomainEvent
+from georiva.events.models import DomainEvent, FailureGroup, OutcomeClass
 
 from . import parameters as params
 from . import units
@@ -1002,3 +1002,82 @@ class PublicationWritten(DomainEvent):
         from .wagtail_hooks import inspect_url
 
         return inspect_url(self.publication)
+
+
+class PublishAttemptEvent(DomainEvent):
+    """A publish attempt that ended without a publication, and why (georiva#837).
+
+    The base of every attempt-outcome event but ``PublicationWritten``: a
+    concrete type names its ``label`` and ``outcome_class`` and nothing else. It
+    links to the attempt's build page, where the phases, what the build logged
+    and its traceback are; the build page links back to this chain's Timeline.
+
+    The attempt is a plain id, not a foreign key: build logs are pruned on their
+    own retention, and an append-only table cannot have its link nulled by a
+    delete it never whitelisted. The snapshot columns are the record; the links
+    are conveniences that last as long as their rows.
+    """
+
+    publication = models.ForeignKey(
+        FortiPublication, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    build_attempt_id = models.BigIntegerField(
+        null=True, blank=True, help_text="The FortiPublicationBuildLog row of the attempt."
+    )
+
+    publication_slug = models.CharField(max_length=50)
+    area_key = models.CharField(max_length=255)
+    collection_slug = models.CharField(max_length=255)
+    catalog_slug = models.CharField(max_length=255)
+    error = models.TextField(blank=True)
+
+    class Meta(DomainEvent.Meta):
+        abstract = True
+
+    def summary(self):
+        return f"{self.label} for {self.area_key}: {self.error}" if self.error else f"{self.label} for {self.area_key}"
+
+    def subject_url(self):
+        """The attempt's build page, while the attempt is kept."""
+        if self.publication_id is None or self.build_attempt_id is None:
+            return None
+        if not FortiPublicationBuildLog.objects.filter(
+            pk=self.build_attempt_id, publication_id=self.publication_id
+        ).exists():
+            return None
+        from django.urls import reverse
+
+        return reverse("forti_publication_build", args=[self.publication_id, self.build_attempt_id])
+
+    def extra_links(self):
+        if self.publication_id is None:
+            return []
+        from .wagtail_hooks import inspect_url
+
+        return [("Publication", inspect_url(self.publication))]
+
+    def failure_group_key(self):
+        return f"forti-publication:{self.publication_id}"
+
+    def failure_group(self):
+        url = None
+        if self.publication_id is not None:
+            from .wagtail_hooks import inspect_url
+
+            url = inspect_url(self.publication)
+        return FailureGroup(key=self.failure_group_key(), label=self.publication_slug, url=url)
+
+
+class PublicationFailed(PublishAttemptEvent):
+    """A publish attempt failed; the publication is FAILED and the sweep retries it.
+
+    Not written for NO_DATA (nothing has arrived to publish, and nobody has
+    anything to fix) nor for a build blocked by its configuration, which core's
+    ``build_attempt`` parks BLOCKED and swallows (ADR 0054).
+    """
+
+    label = "Forti publish failed"
+
+    @property
+    def outcome_class(self):
+        return OutcomeClass.FAILED
