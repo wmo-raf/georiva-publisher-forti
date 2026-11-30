@@ -77,6 +77,7 @@ import logging
 
 from django.contrib import messages
 from django.forms.models import ModelChoiceIterator
+from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import path, reverse, reverse_lazy
 from django.utils import timezone
@@ -426,6 +427,11 @@ def register_forti_admin_urls():
             name="forti_publication_build",
         ),
         path(
+            "forti/publication/<int:publication_pk>/builds/<int:build_pk>/progress.json",
+            build_progress,
+            name="forti_publication_build_progress",
+        ),
+        path(
             "forti/area/items/",
             area_items,
             name="forti_area_items",
@@ -578,12 +584,7 @@ def build_page(request, publication_pk, build_pk):
     under the wrong publication — is not found. Read-only, so anybody who may
     see the publication may see it. What it says is decided in :mod:`~.history`.
     """
-    publication = _scoped_publication(request, publication_pk)
-    attempt = get_org_object_or_404(
-        request,
-        FortiPublicationBuildLog.objects.filter(publication=publication),
-        pk=build_pk,
-    )
+    publication, attempt = _scoped_attempt(request, publication_pk, build_pk)
     build = history.build(attempt)
     label = _("%(kind)s of %(when)s") % {
         "kind": build.entry.kind_label,
@@ -603,6 +604,30 @@ def build_page(request, publication_pk, build_pk):
         "build": build,
     }
     return render(request, "georiva_publisher_forti/build_page.html", context)
+
+
+def build_progress(request, publication_pk, build_pk):
+    """The attempt as a page watching it polls it while it runs (#843).
+
+    Scoped exactly as :func:`build_page` — it is the same row, read the same way,
+    only smaller. No Redis: a build takes minutes and the row is saved every few
+    seconds, so reading the row is all watching needs (core ADR 0055).
+    """
+    _, attempt = _scoped_attempt(request, publication_pk, build_pk)
+    return JsonResponse(history.build(attempt).as_json())
+
+
+def _scoped_attempt(request, publication_pk, build_pk):
+    """The publication under the active organisation, and the attempt under it,
+    so another organisation's attempt — or this organisation's under the wrong
+    publication — is not found."""
+    publication = _scoped_publication(request, publication_pk)
+    attempt = get_org_object_or_404(
+        request,
+        FortiPublicationBuildLog.objects.filter(publication=publication),
+        pk=build_pk,
+    )
+    return publication, attempt
 
 
 @require_POST

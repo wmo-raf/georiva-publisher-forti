@@ -6,8 +6,11 @@
     Every word here was decided in `history.build` — the badge, the duration,
     which figures the attempt reached — and arrives as a value, for the reason
     the history panel gives: a distinction drawn in a template is one nobody
-    tests. Later tickets add the attempt's phases (#843) and the warnings and
-    traceback it kept (#844) as sections below the summary.
+    tests. Below the summary, the phases the publish went through (#843); while
+    the attempt runs the page polls `build.progress_url` every few seconds,
+    redraws the outcome, the duration and the phases from what it answers, and
+    reloads once the outcome is final. A finished attempt has no
+    `progress_url`, so its page never polls.
 {% endcomment %}
 
 {% block titletag %}{{ header_title }}{% endblock %}
@@ -46,6 +49,26 @@
             color: var(--w-color-grey-400);
         }
 
+        .fb-phases {
+            max-width: 48em;
+            margin: 0 0 1.5em;
+        }
+
+        .fb-phases td,
+        .fb-phases th {
+            padding: 0.35em 1.5em 0.35em 0;
+            text-align: start;
+        }
+
+        .fb-phases th {
+            color: var(--w-color-grey-400);
+            font-weight: normal;
+        }
+
+        .fb-phase-label {
+            color: var(--w-color-grey-400);
+        }
+
         .fb-error {
             display: block;
             max-width: 64em;
@@ -58,12 +81,12 @@
 
 {% block main_content %}
     {% with entry=build.entry %}
-        <dl class="fb-summary">
+        <dl class="fb-summary"{% if build.progress_url %} data-fb-progress="{{ build.progress_url }}"{% endif %}>
             <dt>{% trans "Action" %}</dt>
             <dd>{{ entry.kind_label }}</dd>
 
             <dt>{% trans "Outcome" %}</dt>
-            <dd><span class="w-status {{ entry.badge_class }}">{{ entry.badge_label }}</span></dd>
+            <dd><span class="w-status {{ entry.badge_class }}" data-fb-badge>{{ entry.badge_label }}</span></dd>
 
             <dt>{% trans "Started" %}</dt>
             <dd>{{ entry.started_at|date:"j M Y H:i:s" }}</dd>
@@ -78,7 +101,7 @@
             </dd>
 
             <dt>{% trans "Took" %}</dt>
-            <dd>{{ entry.duration }}</dd>
+            <dd data-fb-duration>{{ entry.duration }}</dd>
 
             <dt>{% trans "What it did" %}</dt>
             <dd>
@@ -100,9 +123,109 @@
         </dl>
     {% endwith %}
 
+    {% if build.phases %}
+        <h2 class="w-h3">{% trans "Phases" %}</h2>
+        <table class="fb-phases">
+            <thead>
+                <tr>
+                    <th scope="col">{% trans "Phase" %}</th>
+                    <th scope="col">{% trans "Status" %}</th>
+                    <th scope="col">{% trans "Took" %}</th>
+                    <th scope="col">{% trans "Progress" %}</th>
+                </tr>
+            </thead>
+            <tbody data-fb-phases>
+                {% for phase in build.phases %}
+                    <tr>
+                        <td>{{ phase.name }}</td>
+                        <td><span class="w-status {{ phase.status_class }}">{{ phase.status_label }}</span></td>
+                        <td>{{ phase.duration }}</td>
+                        <td>{{ phase.counter }} <span class="fb-phase-label">{{ phase.label }}</span></td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+
     {% if build.timeline_url %}
         <a class="button button-secondary bicolor button--icon" href="{{ build.timeline_url }}">
             {% icon name="history" wrapped=1 %}{% trans "Timeline of this run" %}
         </a>
     {% endif %}
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const summary = document.querySelector('[data-fb-progress]');
+            if (!summary) {
+                return;
+            }
+            const url = summary.dataset.fbProgress;
+            const badge = summary.querySelector('[data-fb-badge]');
+            const duration = summary.querySelector('[data-fb-duration]');
+            const POLL_MS = 3000;
+
+            function cell(row, text) {
+                const td = document.createElement('td');
+                td.textContent = text;
+                row.appendChild(td);
+                return td;
+            }
+
+            function drawPhases(phases) {
+                const body = document.querySelector('[data-fb-phases]');
+                if (!body) {
+                    /* Opened before the first phase: the table comes with a reload. */
+                    if (phases.length > 0) {
+                        window.location.reload();
+                    }
+                    return;
+                }
+                body.replaceChildren(...phases.map(function (phase) {
+                    const row = document.createElement('tr');
+                    cell(row, phase.name);
+                    const status = document.createElement('span');
+                    status.className = 'w-status ' + phase.status_class;
+                    status.textContent = phase.status_label;
+                    cell(row, '').appendChild(status);
+                    cell(row, phase.duration);
+                    const progress = cell(row, phase.counter + ' ');
+                    const label = document.createElement('span');
+                    label.className = 'fb-phase-label';
+                    label.textContent = phase.label;
+                    progress.appendChild(label);
+                    return row;
+                }));
+            }
+
+            function poll() {
+                fetch(url, {credentials: 'same-origin', headers: {Accept: 'application/json'}})
+                    .then(function (response) {
+                        if (!response.ok) {
+                            throw new Error(response.status);
+                        }
+                        return response.json();
+                    })
+                    .then(function (build) {
+                        if (!build.running) {
+                            /* Final: the figures, the finish and the error come with the page. */
+                            window.location.reload();
+                            return;
+                        }
+                        badge.className = 'w-status ' + build.badge_class;
+                        badge.textContent = build.badge_label;
+                        duration.textContent = build.duration;
+                        drawPhases(build.phases);
+                        window.setTimeout(poll, POLL_MS);
+                    })
+                    .catch(function () {
+                        window.setTimeout(poll, POLL_MS);
+                    });
+            }
+
+            window.setTimeout(poll, POLL_MS);
+        });
+    </script>
 {% endblock %}

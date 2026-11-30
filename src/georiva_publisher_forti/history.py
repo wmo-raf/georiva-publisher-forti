@@ -165,6 +165,56 @@ class History:
         return self.total > len(self.entries)
 
 
+#: What a phase's status says, and the colour it is emphasised in — the same
+#: utility classes the badges use, for the same reason.
+PHASE_LABELS = {
+    "pending": "not reached",
+    "running": "running",
+    "done": "done",
+    "failed": "failed",
+}
+PHASE_CLASSES = {
+    "pending": "w-text-grey-400",
+    "running": "w-text-info-100",
+    "done": "w-text-positive-100",
+    "failed": "w-text-critical-200",
+}
+
+
+@dataclass(frozen=True)
+class Phase:
+    """One phase of a publish (``publisher.PHASES``), as the build page shows it."""
+
+    name: str
+    status: str
+    #: How long it took, how long it has been going, or nothing if not reached.
+    duration: str
+    #: How far it counted: ``position / total``, the bare position with no
+    #: total, or nothing if it counted nothing.
+    counter: str
+    #: What it reached last — a slot, a parameter.
+    label: str
+
+    @property
+    def status_label(self) -> str:
+        return PHASE_LABELS.get(self.status, self.status)
+
+    @property
+    def status_class(self) -> str:
+        return PHASE_CLASSES.get(self.status, "")
+
+    def as_json(self) -> dict:
+        return {
+            "name": self.name,
+            "status": self.status,
+            "status_label": self.status_label,
+            "status_class": self.status_class,
+            "duration": self.duration,
+            "counter": self.counter,
+            "label": self.label,
+        }
+
+
 @dataclass(frozen=True)
 class Build:
     """One attempt as its own page shows it: the history's line, and what only
@@ -179,20 +229,67 @@ class Build:
     #: The chain the attempt ran in, if it ran in one (core ADR 0055 §6).
     correlation_id: str = ""
     timeline_url: str = ""
+    #: How far it got, in the phases the publisher names (#843).
+    phases: tuple[Phase, ...] = ()
+    #: Where a page watching the attempt polls it; only while it runs.
+    progress_url: str = ""
 
     @property
     def is_running(self) -> bool:
         return self.entry.badge == RUNNING
 
+    def as_json(self) -> dict:
+        """What a page watching the attempt needs to redraw itself."""
+        return {
+            "running": self.is_running,
+            "badge": self.entry.badge,
+            "badge_label": self.entry.badge_label,
+            "badge_class": self.entry.badge_class,
+            "duration": self.entry.duration,
+            "phases": [phase.as_json() for phase in self.phases],
+        }
+
 
 def build(row) -> Build:
     """One attempt, for its page."""
     correlation = row.correlation_id
+    line = entry(row)
     return Build(
-        entry=entry(row),
+        entry=line,
         finished_at=row.finished_at,
         correlation_id=str(correlation) if correlation else "",
         timeline_url=reverse("events_timeline", args=[correlation]) if correlation else "",
+        phases=tuple(_phase(phase) for phase in row.phases or ()),
+        progress_url=progress_url(row) if line.badge == RUNNING else "",
+    )
+
+
+def progress_url(row) -> str:
+    return reverse("forti_publication_build_progress", args=[row.publication_id, row.pk])
+
+
+def _phase(saved: dict) -> Phase:
+    """One phase as the row holds it (core ``build_discipline.progress``), made readable."""
+    status = saved.get("status", "")
+    if saved.get("duration") is not None:
+        took = _duration(timedelta(seconds=saved["duration"]))
+    elif status == "running" and saved.get("started_at"):
+        took = f"{_duration(timezone.now() - datetime.fromisoformat(saved['started_at']))} so far"
+    else:
+        took = ""
+
+    position, total = saved.get("position") or 0, saved.get("total")
+    if total is not None:
+        counter = f"{position} / {total}"
+    else:
+        counter = str(position) if position else ""
+
+    return Phase(
+        name=saved.get("name", ""),
+        status=status,
+        duration=took,
+        counter=counter if status != "pending" else "",
+        label=saved.get("label", ""),
     )
 
 
