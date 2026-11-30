@@ -27,6 +27,7 @@ from datetime import timedelta
 from django.test import TestCase
 from django.utils import timezone
 
+from georiva.core.build_discipline import build_attempt
 from georiva_publisher_forti import history
 from georiva_publisher_forti.models import FortiPublicationBuildLog
 
@@ -187,6 +188,120 @@ class FailedAttemptTests(HistoryTestCase):
 
         self.assertEqual(entry.figures, ())
         self.assertEqual(entry.error, "NothingToPublish: has no closed run")
+
+
+class RunningAttemptTests(HistoryTestCase):
+    """An attempt whose row exists because it has started, and nothing else yet.
+
+    Build discipline opens the row when the build starts (core ADR 0055), so a
+    publish in progress is on the page. It holds no figures and no finish time,
+    which is what an up-to-date publish (no objects) and a failure that died at
+    once (no figures) look like too — the outcome column is what tells them
+    apart, and it is read before either.
+    """
+
+    def test_a_publish_in_progress_is_shown_as_running(self):
+        with build_attempt(FortiPublicationBuildLog, self.publication):
+            entry = self.only()
+
+        self.assertEqual(entry.badge, history.RUNNING)
+        self.assertEqual(entry.badge_label, "running")
+        self.assertEqual(entry.error, "")
+
+    def test_a_publish_in_progress_says_how_long_it_has_been_running(self):
+        with build_attempt(FortiPublicationBuildLog, self.publication):
+            FortiPublicationBuildLog.objects.update(started_at=timezone.now() - timedelta(minutes=4, seconds=30))
+            entry = self.only()
+
+        self.assertEqual(entry.duration, "4 min 30 s so far")
+
+
+class WaitingForDataTests(HistoryTestCase):
+    """A publish that found nothing to publish yet (core ``BuildNoData``): not a
+    failure — nobody has anything to fix — and said the way the "Now" line says
+    the NO_DATA status."""
+
+    def test_it_is_waiting_for_data_not_failed(self):
+        self.record(outcome=FortiPublicationBuildLog.Outcome.NO_DATA, error="no run has data for every variable yet")
+
+        entry = self.only()
+        self.assertEqual(entry.badge, history.NO_DATA)
+        self.assertEqual(entry.badge_label, "waiting for data")
+        self.assertEqual(entry.error, "no run has data for every variable yet")
+        self.assertEqual(entry.error_label, "Why it is waiting")
+
+
+class PhaseTests(HistoryTestCase):
+    def phase(self, **saved):
+        row = self.record(phases=[{"name": "plan", "position": 0, "total": None, **saved}])
+        return history.build(row).phases[0]
+
+    def test_a_blocked_phase_says_blocked_not_failed(self):
+        phase = self.phase(status="blocked", duration=0.2)
+
+        self.assertEqual(phase.status_label, "blocked")
+        self.assertNotEqual(phase.status_class, history.PHASE_CLASSES["failed"])
+
+    def test_a_phase_s_named_counts_are_beside_its_position(self):
+        phase = self.phase(status="done", duration=3.0, position=9, total=9, counts={"points": 1320})
+
+        self.assertEqual(phase.counter, "9 / 9 · 1,320 points")
+
+
+class LinkTests(HistoryTestCase):
+    def test_every_row_links_to_its_build_page(self):
+        row = self.record(**PUBLISHED)
+
+        self.assertEqual(
+            self.only().url,
+            f"/admin/forti/publication/{self.publication.pk}/builds/{row.pk}/",
+        )
+
+
+class WhatWentWrongTests(HistoryTestCase):
+    """The warnings, errors and traceback an attempt kept (core ADR 0055 §5)."""
+
+    LINE = {
+        "at": "2026-11-30T10:02:03.500000+00:00",
+        "level": "WARNING",
+        "logger": "georiva_publisher_forti.reader",
+        "message": "step 6 is missing",
+    }
+
+    def test_the_lines_an_attempt_kept_are_on_its_page(self):
+        row = self.record(log_lines=[self.LINE, {**self.LINE, "level": "ERROR", "message": "the grid moved"}])
+
+        build = history.build(row)
+
+        self.assertEqual(
+            [(line.level, line.message) for line in build.lines],
+            [("WARNING", "step 6 is missing"), ("ERROR", "the grid moved")],
+        )
+        self.assertEqual(build.lines[0].logger, "georiva_publisher_forti.reader")
+        self.assertEqual(build.lines[0].at.second, 3)
+        self.assertEqual(build.dropped_note, "")
+
+    def test_lines_past_the_cap_are_counted(self):
+        row = self.record(log_lines=[self.LINE], log_lines_dropped=12)
+
+        self.assertEqual(history.build(row).dropped_note, "12 more lines were logged and not kept.")
+
+    def test_one_line_past_the_cap_is_counted_in_the_singular(self):
+        row = self.record(log_lines=[self.LINE], log_lines_dropped=1)
+
+        self.assertEqual(history.build(row).dropped_note, "1 more line was logged and not kept.")
+
+    def test_a_failure_carries_its_traceback(self):
+        row = self.record(
+            outcome=FAILURE, error="boom", traceback="Traceback (most recent call last):\nValueError: boom"
+        )
+
+        self.assertIn("ValueError: boom", history.build(row).traceback)
+
+    def test_a_clean_attempt_has_neither(self):
+        build = history.build(self.record(**PUBLISHED))
+
+        self.assertEqual((build.lines, build.dropped_note, build.traceback), ((), "", ""))
 
 
 class RetentionPassTests(HistoryTestCase):

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from georiva.core import values
+from georiva.core.build_discipline import BuildBlocked, BuildNoData
 from georiva.core.models import Asset, Item
 from georiva.ingestion.models import RunIngestion
 
@@ -54,7 +55,15 @@ NOT_PUBLIC = (
 )
 
 
-class NothingToPublish(Exception):
+#: Why a collection or catalog that is switched off is not published. Said once
+#: for the refusal and the readiness finding, as :data:`NOT_PUBLIC` is.
+SWITCHED_OFF = (
+    "{slug} is switched off ({what} is not active). Nothing is served from an inactive collection, "
+    "so it cannot be published to Forti — switch it back on."
+)
+
+
+class NothingToPublish(BuildNoData):
     """The run cannot be published, and no amount of retrying changes that.
 
     Distinct from a failure: the publication is parked as NO_DATA rather than
@@ -64,6 +73,20 @@ class NothingToPublish(Exception):
 
 class PublicationRefused(Exception):
     """The publication is configured in a way that would publish wrong data."""
+
+
+class ConfigurationRefused(PublicationRefused, BuildBlocked):
+    """A refusal only somebody changing the configuration can lift.
+
+    Core's blocking refusal (ADR 0054): raised inside ``build_attempt`` it logs
+    the attempt as blocked and parks the publication BLOCKED rather than FAILED.
+    Only for what :meth:`~.models.FortiPublication.blocked_reason` also names —
+    the collection, the mapping, the units — so the sweep's re-check agrees
+    with the build about when it is lifted. A refusal the readiness findings do
+    not name (the generation ceiling, a derivation with no code) stays a plain
+    :class:`PublicationRefused`, a failure retried with backoff: blocking on it
+    would be unblocked by the next sweep and refused again, once a pass.
+    """
 
 
 @dataclass
@@ -245,9 +268,27 @@ def readable_without_credentials(collection) -> bool:
     return collection.visibility == collection.Visibility.PUBLIC
 
 
+def switched_off(collection) -> str | None:
+    """What is inactive of the collection and its catalog, or None.
+
+    An inactive collection or catalog is served by nothing (core's
+    ``servable``), so publishing it to Forti would serve what the instance
+    itself has retired. A predicate for :mod:`~.readiness`, as
+    :func:`readable_without_credentials` is.
+    """
+    if not collection.is_active:
+        return "the collection"
+    if not collection.catalog.is_active:
+        return f"its catalog {collection.catalog.slug}"
+    return None
+
+
 def _refuse_unpublishable_collection(collection) -> None:
+    what = switched_off(collection)
+    if what is not None:
+        raise ConfigurationRefused(SWITCHED_OFF.format(slug=collection.slug, what=what))
     if not readable_without_credentials(collection):
-        raise PublicationRefused(NOT_PUBLIC.format(slug=collection.slug, visibility=collection.visibility))
+        raise ConfigurationRefused(NOT_PUBLIC.format(slug=collection.slug, visibility=collection.visibility))
 
 
 def _resolve_slots(publication) -> dict:
@@ -285,14 +326,14 @@ def _resolve_slots(publication) -> dict:
 
     blank = publication.unmapped_slots(by_slot)
     if blank:
-        raise PublicationRefused(
+        raise ConfigurationRefused(
             f"{publication.slug} has nothing mapped to {', '.join(blank)}. Every required slot in "
             f"the parameter map has to name a variable of {collection.slug} before this can "
             f"publish — fill the blank ones in on the publication."
         )
     gaps = publication.unresolved_alternatives(by_slot)
     if gaps:
-        raise PublicationRefused(f"{publication.slug} cannot publish yet. " + " ".join(gap.message for gap in gaps))
+        raise ConfigurationRefused(f"{publication.slug} cannot publish yet. " + " ".join(gap.message for gap in gaps))
     # What is left blank is optional, and is not part of this publish.
     by_slot = {key: variable for key, variable in by_slot.items() if variable is not None}
 
@@ -300,7 +341,7 @@ def _resolve_slots(publication) -> dict:
         f"{key} ← {variable.slug}" for key, variable in by_slot.items() if variable.collection_id != collection.pk
     ]
     if foreign:
-        raise PublicationRefused(
+        raise ConfigurationRefused(
             f"{publication.slug} maps {', '.join(foreign)} from outside {collection.slug}. A "
             f"publication reads its own collection's assets, so those slots have no asset at "
             f"any timestep. Remap them, or publish the collection they belong to."
@@ -316,7 +357,7 @@ def _resolve_slots(publication) -> dict:
                 f"which cannot be read in {want!r} ({reason})"
             )
     if wrong:
-        raise PublicationRefused(
+        raise ConfigurationRefused(
             "Each slot is read in the unit its parameter publishes, and these cannot be: "
             + "; ".join(wrong)
             + ". Map a variable whose values can be converted to that unit."

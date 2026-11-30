@@ -36,6 +36,13 @@ looking for a fault that is not there.
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from django.urls import reverse
+from django.utils import timezone
+
+from georiva.core.build_discipline import progress
+
+from . import links
+
 #: A ceiling, not an editorial decision. What bounds this page in normal
 #: operation is retention: rows older than thirty days are deleted by the daily
 #: pass, and thirty days of the busiest plausible cadence — four runs a day and
@@ -54,6 +61,23 @@ PUBLISHED = "published"
 UNCHANGED = "unchanged"
 PRUNED = "pruned"
 FAILED = "failed"
+#: Not an outcome yet: the row exists because the attempt has started (core
+#: ADR 0055). Holding no figures and no finish time, it would otherwise read as
+#: a failure that died at once or a publish with nothing to do.
+RUNNING = "running"
+#: Refused by the configuration (core ADR 0054): nothing broke, and retrying will
+#: not help until somebody changes what the error names. Its own word, because
+#: "failed" would send the reader to the logs and "nothing to do" would hide it.
+BLOCKED = "blocked"
+#: A failure nobody raised: the worker running the attempt died, and crash
+#: recovery completed the row for it (core ADR 0055 §7). Told apart from
+#: ``failed`` because what an operator does next differs — there is no error to
+#: read, only a worker to look at.
+WORKER_LOST = "worker_lost"
+#: Nothing to publish yet (core ``BuildNoData``): not a failure — nobody has
+#: anything to fix, and a run closing marks the publication stale. Said as the
+#: "Now" line says the NO_DATA status.
+NO_DATA = "no_data"
 
 #: What each badge says out loud. "Nothing to do" rather than "unchanged"
 #: because the row is an *attempt*, and what an operator wants to know is what
@@ -63,6 +87,10 @@ BADGE_LABELS = {
     UNCHANGED: "nothing to do",
     PRUNED: "cleaned up",
     FAILED: "failed",
+    RUNNING: "running",
+    BLOCKED: "blocked",
+    WORKER_LOST: "worker lost",
+    NO_DATA: "waiting for data",
 }
 
 #: The colour each badge is emphasised in, in Wagtail's own utility classes and
@@ -74,8 +102,11 @@ BADGE_LABELS = {
 BADGE_CLASSES = {
     PUBLISHED: "w-text-positive-100",
     PRUNED: "w-text-positive-100",
-    UNCHANGED: "w-text-grey-400",
+    UNCHANGED: "w-text-text-meta",
     FAILED: "w-text-critical-200",
+    RUNNING: "w-text-info-100",
+    BLOCKED: "w-text-critical-200",
+    WORKER_LOST: "w-text-critical-200",
 }
 
 #: What a failure says when the exception did not. ``build_attempt`` stores
@@ -84,6 +115,14 @@ BADGE_CLASSES = {
 #: renders as an empty row, which is the one row on the page that must never be
 #: silent.
 NO_MESSAGE = "Failed without a message. Ask your administrator to check the logs."
+
+#: What a worker-lost attempt says in place of an error it never raised.
+WORKER_LOST_MESSAGE = (
+    "The worker running this stopped before it finished — it was restarted or killed. The next sweep tries again."
+)
+
+#: What a row's error is called where it is not what broke.
+ERROR_LABELS = {BLOCKED: "Why it is blocked", NO_DATA: "Why it is waiting"}
 
 PUBLISH_LABEL = "Publish"
 RETENTION_LABEL = "Clean-up"
@@ -130,6 +169,8 @@ class Entry:
     duration: str
     figures: tuple[Figure, ...]
     error: str = ""
+    #: The attempt's own page (:func:`~.wagtail_hooks.build_page`).
+    url: str = ""
 
     @property
     def badge_label(self) -> str:
@@ -138,6 +179,11 @@ class Entry:
     @property
     def badge_class(self) -> str:
         return BADGE_CLASSES.get(self.badge, "")
+
+    @property
+    def error_label(self) -> str:
+        """What the error is called: a blocked attempt's is why, not what broke."""
+        return ERROR_LABELS.get(self.badge, "Error")
 
 
 @dataclass(frozen=True)
@@ -154,6 +200,183 @@ class History:
         return self.total > len(self.entries)
 
 
+#: What a phase's status says, and the colour it is emphasised in — the same
+#: utility classes the badges use, for the same reason.
+#: Core's phase statuses (``build_discipline.progress``); a phase not reached
+#: is in the table's muted text.
+PHASE_LABELS = {
+    progress.PENDING: "not reached",
+    progress.RUNNING: "running",
+    progress.DONE: "done",
+    progress.FAILED: "failed",
+    progress.BLOCKED: "blocked",
+}
+PHASE_CLASSES = {
+    progress.PENDING: "w-text-text-meta",
+    progress.RUNNING: "w-text-info-100",
+    progress.DONE: "w-text-positive-100",
+    progress.FAILED: "w-text-critical-200",
+    progress.BLOCKED: "w-text-warning-100",
+}
+
+
+@dataclass(frozen=True)
+class Phase:
+    """One phase of a publish (``publisher.PHASES``), as the build page shows it."""
+
+    name: str
+    status: str
+    #: How long it took, how long it has been going, or nothing if not reached.
+    duration: str
+    #: How far it counted: ``position / total``, the bare position with no
+    #: total, or nothing if it counted nothing.
+    counter: str
+    #: What it reached last — a slot, a parameter.
+    label: str
+
+    @property
+    def status_label(self) -> str:
+        return PHASE_LABELS.get(self.status, self.status)
+
+    @property
+    def status_class(self) -> str:
+        return PHASE_CLASSES.get(self.status, "")
+
+    def as_json(self) -> dict:
+        return {
+            "name": self.name,
+            "status": self.status,
+            "status_label": self.status_label,
+            "status_class": self.status_class,
+            "duration": self.duration,
+            "counter": self.counter,
+            "label": self.label,
+        }
+
+
+@dataclass(frozen=True)
+class Line:
+    """One warning or error the attempt logged while it ran (core ADR 0055 §5)."""
+
+    at: datetime | None
+    level: str
+    logger: str
+    message: str
+
+
+@dataclass(frozen=True)
+class Build:
+    """One attempt as its own page shows it: the history's line, and what only
+    the page has room for.
+
+    Plain values throughout, so the same object can be rendered or sent as JSON
+    to a page watching the attempt (#843).
+    """
+
+    entry: Entry
+    finished_at: datetime | None
+    #: The chain the attempt ran in, if it ran in one (core ADR 0055 §6).
+    correlation_id: str = ""
+    timeline_url: str = ""
+    #: Warnings and errors logged in the attempt's context, oldest first.
+    lines: tuple[Line, ...] = ()
+    #: How many more were logged past the cap and not kept, said in words;
+    #: empty when none were.
+    dropped_note: str = ""
+    #: A failure's full traceback; empty otherwise.
+    traceback: str = ""
+    #: How far it got, in the phases the publisher names (#843).
+    phases: tuple[Phase, ...] = ()
+    #: Where a page watching the attempt polls it; only while it runs.
+    progress_url: str = ""
+    #: The phase a worker-lost attempt was in when its worker died; empty for
+    #: any other attempt, whose phases already say where it ended.
+    stopped_in: str = ""
+
+    @property
+    def is_running(self) -> bool:
+        return self.entry.badge == RUNNING
+
+    def as_json(self) -> dict:
+        """What a page watching the attempt needs to redraw itself."""
+        return {
+            "running": self.is_running,
+            "badge": self.entry.badge,
+            "badge_label": self.entry.badge_label,
+            "badge_class": self.entry.badge_class,
+            "duration": self.entry.duration,
+            "phases": [phase.as_json() for phase in self.phases],
+        }
+
+
+def build(row) -> Build:
+    """One attempt, for its page."""
+    correlation = row.correlation_id
+    line = entry(row)
+    return Build(
+        entry=line,
+        finished_at=row.finished_at,
+        correlation_id=str(correlation) if correlation else "",
+        timeline_url=reverse("events_timeline", args=[correlation]) if correlation else "",
+        lines=tuple(_line(saved) for saved in row.log_lines),
+        dropped_note=_dropped_note(row.log_lines_dropped),
+        traceback=row.traceback,
+        phases=tuple(_phase(phase) for phase in row.phases or ()),
+        progress_url=links.progress_url(row) if line.badge == RUNNING else "",
+        stopped_in=_stopped_in(row) if line.badge == WORKER_LOST else "",
+    )
+
+
+def _stopped_in(row) -> str:
+    """The phase recovery failed when it completed the row: the one it was in."""
+    return next((phase.get("name", "") for phase in row.phases or () if phase.get("status") == progress.FAILED), "")
+
+
+def _phase(saved: dict) -> Phase:
+    """One phase as the row holds it (core ``build_discipline.progress``), made readable."""
+    status = saved.get("status", "")
+    if saved.get("duration") is not None:
+        took = _duration(timedelta(seconds=saved["duration"]))
+    elif status == progress.RUNNING and saved.get("started_at"):
+        took = _so_far(datetime.fromisoformat(saved["started_at"]))
+    else:
+        took = ""
+
+    position, total = saved.get("position") or 0, saved.get("total")
+    if total is not None:
+        counter = f"{position} / {total}"
+    else:
+        counter = str(position) if position else ""
+    counts = [f"{value:,} {name}" for name, value in (saved.get("counts") or {}).items()]
+    counter = " · ".join(part for part in (counter, *counts) if part)
+
+    return Phase(
+        name=saved.get("name", ""),
+        status=status,
+        duration=took,
+        counter=counter if status != progress.PENDING else "",
+        label=saved.get("label", ""),
+    )
+
+
+def _line(line: dict) -> Line:
+    at = line.get("at")
+    return Line(
+        at=datetime.fromisoformat(at) if at else None,
+        level=line.get("level", ""),
+        logger=line.get("logger", ""),
+        message=line.get("message", ""),
+    )
+
+
+def _dropped_note(dropped: int) -> str:
+    if not dropped:
+        return ""
+    if dropped == 1:
+        return "1 more line was logged and not kept."
+    return f"{dropped} more lines were logged and not kept."
+
+
 def report(publication) -> History:
     """One publication's history, most recent first.
 
@@ -165,32 +388,52 @@ def report(publication) -> History:
     seeing" must not cost the fetching of what is not being seen.
     """
     rows = publication.build_logs.all()[:SHOWN_ROWS]
-    entries = tuple(_entry(row) for row in rows)
+    entries = tuple(entry(row) for row in rows)
     total = publication.build_logs.count() if len(entries) == SHOWN_ROWS else len(entries)
     return History(entries=entries, total=total)
 
 
-def _entry(row) -> Entry:
+def entry(row) -> Entry:
+    """One row made readable — the history's line, and the head of its build page."""
     is_retention = row.kind == row.Kind.GC
     return Entry(
         kind_label=RETENTION_LABEL if is_retention else PUBLISH_LABEL,
         badge=_badge(row, is_retention),
         started_at=row.started_at,
-        duration=_duration(row.duration),
+        duration=_took(row),
         figures=_figures(row),
         error=_error(row),
+        url=links.build_url(row),
     )
+
+
+def _took(row) -> str:
+    """How long it took, or — while it runs — how long it has been going."""
+    if row.duration is None:
+        return _so_far(row.started_at)
+    return _duration(row.duration)
+
+
+def _so_far(started_at: datetime) -> str:
+    """How long something still going has been going."""
+    return f"{_duration(timezone.now() - started_at)} so far"
 
 
 def _error(row) -> str:
     """What a failed row says, which is never nothing. See :data:`NO_MESSAGE`."""
     if row.outcome != row.Outcome.FAILURE:
         return row.error
+    if row.worker_lost:
+        return WORKER_LOST_MESSAGE
     return row.error or NO_MESSAGE
 
 
 def _badge(row, is_retention: bool) -> str:
-    """Four states out of two columns, decided here and not in the template.
+    """Eight states out of three columns, decided here and not in the template.
+
+    ``running`` is read first: a row that has started and not finished holds no
+    figures, and every later test would mistake it for an outcome. ``worker
+    lost`` is a failure core's crash recovery wrote, read before ``failed``.
 
     A retention pass that pruned nothing is never recorded —
     ``prune_forti_publications`` writes a success row only when something went —
@@ -208,6 +451,14 @@ def _badge(row, is_retention: bool) -> str:
     would settle it, and is a change to what is recorded rather than to what is
     rendered.
     """
+    if row.outcome == row.Outcome.RUNNING:
+        return RUNNING
+    if row.outcome == row.Outcome.BLOCKED:
+        return BLOCKED
+    if row.outcome == row.Outcome.NO_DATA:
+        return NO_DATA
+    if row.worker_lost:
+        return WORKER_LOST
     if row.outcome == row.Outcome.FAILURE:
         return FAILED
     if is_retention:

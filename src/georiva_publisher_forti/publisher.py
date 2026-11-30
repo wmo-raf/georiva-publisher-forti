@@ -20,17 +20,25 @@ import numpy as np
 from django.db import transaction
 
 from georiva.core import values
-from georiva.events.context import ensure_context
+from georiva.core.build_discipline import BuildFacts
+from georiva.events.context import EventContext, current_context, ensure_context, new_context, use_context
 from georiva.events.recording import record
 
 from . import derivations
 from . import parameters as params
-from .models import ACTOR, GENERATIONS_PER_REVISION, SINK_ROOT, PublicationWritten
+from .models import (
+    ACTOR,
+    GENERATIONS_PER_REVISION,
+    SINK_ROOT,
+    PublicationBlocked,
+    PublicationFailed,
+    PublicationWritten,
+)
 from .planner import NothingToPublish, PublicationRefused, latest_item_geometry, plan
 from .reader import WindowReader
 from .symbol import weather_symbol
 from .windows import find_windows
-from .writer import Series, completion_markers, stage_version
+from .writer import STAGED_OBJECTS, Series, completion_markers, stage_version
 
 logger = logging.getLogger(__name__)
 
@@ -53,15 +61,25 @@ class GridMoved(Exception):
     """
 
 
-def publish(publication, facts: dict | None = None) -> dict:
+#: What a publish goes through, in order — the phases an operator watches it in
+#: (core ADR 0055 §2). A publish that finds itself up to date stops after the
+#: first and leaves the rest pending.
+PHASES = ("plan", "read", "transpose", "write", "markers", "config")
+
+
+def publish(publication, facts: BuildFacts | None = None) -> dict:
     """Publish one publication's latest closed run. Returns what it did.
 
-    ``facts`` is the ``build_attempt`` dict, filled in as we go so an attempt that
-    dies half-way still reports what it had established.
+    ``facts`` is what ``build_attempt`` yields, filled in as we go so an attempt
+    that dies half-way still reports what it had established, and moved through
+    :data:`PHASES` so a publish can be watched while it runs. Called without
+    one, the phases are tracked and recorded nowhere.
     """
-    facts = facts if facts is not None else {}
+    facts = facts if facts is not None else BuildFacts()
     started = time.monotonic()
 
+    facts.expect(*PHASES)
+    facts.phase("plan")
     publish_plan = plan(publication)
     facts["version"] = publish_plan.version
     facts["step_count"] = publish_plan.step_count
@@ -76,15 +94,24 @@ def publish(publication, facts: dict | None = None) -> dict:
         )
         return {"skipped": True, "version": publish_plan.version}
 
-    grid, cubes = _read(publication, publish_plan)
+    facts.phase("read", total=sum(len(assets) for assets in publish_plan.assets.values()))
+    grid, cubes = _read(publication, publish_plan, facts)
     facts["point_count"] = grid.point_count
 
-    all_series = _derive(publish_plan, grid, cubes)
+    facts.phase("transpose", total=len(publish_plan.parameters))
+    all_series = _derive(publish_plan, grid, cubes, facts)
 
+    facts.phase("write", total=len(STAGED_OBJECTS))
     sink = publication.sink()
-    staged = stage_version(sink, publication.area_key, publish_plan.version, grid, all_series)
+    staged = stage_version(
+        sink, publication.area_key, publish_plan.version, grid, all_series, each=lambda name: facts.advance(label=name)
+    )
     facts["objects_written"] = len(staged["objects"])
 
+    # Started before the transaction below, never inside it: a phase change is
+    # saved straight away, and it has no business waiting on the publish's
+    # commit.
+    facts.phase("markers")
     # The markers, last, in order, and only once the bytes they promise exist.
     sink.publish_markers(
         completion_markers(publication.area_key, publish_plan.version, publish_plan.time_until_next),
@@ -125,6 +152,7 @@ def publish(publication, facts: dict | None = None) -> dict:
     # Inline rather than queued for exactly that reason: here the ordering is a
     # property of this function, and a queued refresh would make it a property of
     # when a worker happened to pick the message up.
+    facts.phase("config")
     _refresh_config(publication)
 
     logger.info(
@@ -147,22 +175,17 @@ def publish(publication, facts: dict | None = None) -> dict:
     }
 
 
-def _record_written(publication, publish_plan, grid, facts: dict) -> None:
-    """``PublicationWritten``, in the chain the publish was dispatched in.
+def _record_written(publication, publish_plan, grid, facts: BuildFacts) -> None:
+    """``PublicationWritten``, in the chain the publish was dispatched in, naming its attempt.
 
     The run's close when the receiver dispatched it, the publication's last
     chain when the sweep did; a fresh one only for a publish started by hand.
     """
-    collection = publication.collection
     record(
         PublicationWritten,
-        publication=publication,
+        **_identity(publication, facts.attempt_pk),
         run=publish_plan.run,
-        publication_slug=publication.slug,
-        area_key=publication.area_key,
         root=SINK_ROOT,
-        collection_slug=collection.slug,
-        catalog_slug=collection.catalog.slug,
         reference_time=publish_plan.reference_time,
         revision=publish_plan.run.revision,
         version=publish_plan.version,
@@ -172,6 +195,92 @@ def _record_written(publication, publish_plan, grid, facts: dict) -> None:
         objects_written=facts["objects_written"],
         versions_pruned=facts["versions_pruned"],
     )
+
+
+def record_failed(publication, error: str, attempt_id: int | None) -> None:
+    """``PublicationFailed``, in the chain the publish was dispatched in (georiva#845).
+
+    Called once the attempt is completed and the publication marked FAILED — by
+    the task, or for a task that failed before its build started by the receiver
+    of core's ``build_task_failed`` — so it names the attempt the build page
+    shows. Never raises: the publish has already failed, and a failure to say so
+    must not replace the reason it did.
+    """
+    try:
+        _record_attempt_event(PublicationFailed, publication, error, attempt_id)
+    except Exception:
+        logger.exception("%s: could not record the failed publish", publication.area_key)
+
+
+def record_blocked(publication, reason: str, attempt=None) -> None:
+    """``PublicationBlocked``, in the chain of the run it would have published (georiva#847).
+
+    Called on core's ``build_blocked``, the change into BLOCKED. ``attempt`` is
+    the build that met the refusal, or None when the block was found before a
+    claim.
+    """
+    with use_context(_chain_for_block(publication)):
+        _record_attempt_event(PublicationBlocked, publication, reason, attempt.pk if attempt else None)
+
+
+def _chain_for_block(publication) -> EventContext:
+    """The chain in hand when it is one of the run's — a close's dispatch, a
+    sweep's revival, the build either queued — else the run's latest close's,
+    under whoever is acting: an operator's re-queue is a request of its own, but
+    what it blocked is the run's story. With no closed run, the chain in hand or
+    a new one in the publication's organisation.
+    """
+    current = current_context()
+    run, closes = _run_closes(publication)
+    if current is not None and (run is None or closes.filter(correlation_id=current.correlation_id).exists()):
+        return current
+    return _chain_of(publication, closes, actor=current.actor if current is not None else ACTOR)
+
+
+def run_chain(publication, actor: str) -> EventContext:
+    """The chain of the run a publish would publish, as ``actor`` and with no Caused-by.
+
+    The run is the planner's: the collection's latest closed one, and the chain
+    its latest close's. A publication with no closed run, or one closed before
+    events were recorded, has no chain to continue and starts one in its own
+    organisation — a chain is single-organisation.
+    """
+    _, closes = _run_closes(publication)
+    return _chain_of(publication, closes, actor)
+
+
+def _run_closes(publication):
+    """The collection's latest closed run, and its closes (none without one)."""
+    from georiva.ingestion.models import RunIngestion, RunIngestionClosed
+
+    run = RunIngestion.latest_closed(publication.collection)
+    return run, RunIngestionClosed.objects.filter(run=run) if run else RunIngestionClosed.objects.none()
+
+
+def _chain_of(publication, closes, actor: str) -> EventContext:
+    closed = closes.order_by("-occurred_at").first()
+    if closed is None:
+        return new_context(actor=actor, organisation_id=publication.organisation.pk)
+    return EventContext(correlation_id=closed.correlation_id, actor=actor, organisation_id=closed.organisation_id)
+
+
+def _record_attempt_event(event_type, publication, error: str, attempt_id: int | None) -> None:
+    """One ``PublishAttemptEvent`` of ``event_type``; the chain's, or a new one in the publication's organisation."""
+    with ensure_context(actor=ACTOR, organisation_id=publication.organisation.pk):
+        record(event_type, **_identity(publication, attempt_id), error=error)
+
+
+def _identity(publication, attempt_id: int | None) -> dict:
+    """What every publish event names (``PublishEvent``)."""
+    collection = publication.collection
+    return {
+        "publication": publication,
+        "build_attempt_id": attempt_id,
+        "publication_slug": publication.slug,
+        "area_key": publication.area_key,
+        "collection_slug": collection.slug,
+        "catalog_slug": collection.catalog.slug,
+    }
 
 
 def _refresh_config(publication) -> None:
@@ -202,7 +311,7 @@ def _refresh_config(publication) -> None:
             logger.info("%s: refreshed %s", publication.area_key, ", ".join(written))
 
 
-def _read(publication, publish_plan):
+def _read(publication, publish_plan, facts: BuildFacts):
     """The grid, and one ``(time, point)`` cube per slot.
 
     Keyed by **slot**, not by variable slug, which is what lets everything below
@@ -220,6 +329,7 @@ def _read(publication, publish_plan):
     with values.session() as session:
         reader = WindowReader(session, publication.bbox)
         grid = reader.resolve(publish_plan.geometry_asset)
+        facts.count("points", grid.point_count)
 
         if publication.grid_id and publication.grid_id != grid.identifier:
             raise GridMoved(
@@ -229,13 +339,17 @@ def _read(publication, publish_plan):
             )
 
         cubes = {
-            slot: reader.read_series(assets, in_unit=params.BY_SLOT[slot].units)
+            slot: reader.read_series(
+                assets,
+                in_unit=params.BY_SLOT[slot].units,
+                each=lambda slot=slot: facts.advance(label=slot),
+            )
             for slot, assets in publish_plan.assets.items()
         }
     return grid, cubes
 
 
-def _derive(publish_plan, grid, cubes) -> list[Series]:
+def _derive(publish_plan, grid, cubes, facts: BuildFacts) -> list[Series]:
     """Every published series, in ``meta.json`` order.
 
     Windows are found once per length and shared by every parameter of that
@@ -253,6 +367,7 @@ def _derive(publish_plan, grid, cubes) -> list[Series]:
         times = [window.end_time for window in windows] if parameter.is_period else publish_plan.times
         values = _values_for(parameter, publish_plan, grid, cubes, windows)
         all_series.append(Series(parameter=parameter, times=times, values=values))
+        facts.advance(label=parameter.name)
 
     return all_series
 

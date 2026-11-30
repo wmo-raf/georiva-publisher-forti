@@ -1,0 +1,329 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    One attempt, opened from its line in the publish history.
+
+    Every word here was decided in `history.build` — the badge, the duration,
+    which figures the attempt reached — and arrives as a value, for the reason
+    the history panel gives: a distinction drawn in a template is one nobody
+    tests. A publish whose worker died says so, and names the phase it stopped
+    in (#846). Below the summary, the phases the publish went through (#843); while
+    the attempt runs the page polls `build.progress_url` every few seconds,
+    redraws the outcome, the duration and the phases from what it answers, and
+    reloads once the outcome is final. A finished attempt has no
+    `progress_url`, so its page never polls. Below the phases, the warnings and
+    errors the attempt logged and a failure's traceback (#844), each shown only
+    when there is one.
+{% endcomment %}
+
+{% block titletag %}{{ header_title }}{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .fb-summary {
+            display: grid;
+            grid-template-columns: max-content 1fr;
+            gap: 0.5em 1.5em;
+            margin: 0 0 1.5em;
+            max-width: 48em;
+        }
+
+        .fb-summary dt {
+            color: var(--w-color-text-meta);
+        }
+
+        .fb-summary dd {
+            margin: 0;
+        }
+
+        .fb-figures {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.2em 1.1em;
+        }
+
+        .fb-figure-label {
+            color: var(--w-color-text-meta);
+            font-size: 0.85em;
+        }
+
+        .fb-nothing {
+            color: var(--w-color-text-meta);
+        }
+
+        .fb-phases {
+            max-width: 48em;
+            margin: 0 0 1.5em;
+        }
+
+        .fb-phases td,
+        .fb-phases th {
+            padding: 0.35em 1.5em 0.35em 0;
+            text-align: start;
+        }
+
+        .fb-phases th {
+            color: var(--w-color-text-meta);
+            font-weight: normal;
+        }
+
+        .fb-phase-label {
+            color: var(--w-color-text-meta);
+        }
+
+        .fb-error {
+            display: block;
+            max-width: 64em;
+            white-space: pre-wrap;
+            word-break: break-word;
+            color: var(--w-color-critical-200);
+        }
+
+        .fb-panel {
+            max-width: 64em;
+            margin: 1.5em 0 0;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.4em;
+            overflow: hidden;
+        }
+
+        .fb-panel-header {
+            display: flex;
+            align-items: baseline;
+            gap: 1em;
+            padding: 0.6em 1em;
+            background: var(--w-color-surface-header);
+            border-bottom: 1px solid var(--w-color-border-furniture);
+        }
+
+        .fb-panel-header h2 {
+            margin: 0;
+            font-size: 1em;
+        }
+
+        .fb-panel-note {
+            color: var(--w-color-text-meta);
+            font-size: 0.85em;
+        }
+
+        .fb-lines {
+            list-style: none;
+            margin: 0;
+            padding: 0.5em 1em;
+            font-family: var(--w-font-mono, monospace);
+            font-size: 0.85em;
+        }
+
+        .fb-lines li {
+            padding: 0.2em 0;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .fb-line-meta {
+            color: var(--w-color-text-meta);
+        }
+
+        .fb-line-level-ERROR,
+        .fb-line-level-CRITICAL {
+            color: var(--w-color-critical-200);
+        }
+
+        .fb-line-level-WARNING {
+            color: var(--w-color-warning-100);
+        }
+
+        .fb-traceback {
+            margin: 0;
+            padding: 0.75em 1em;
+            overflow-x: auto;
+            font-size: 0.85em;
+            white-space: pre;
+        }
+    </style>
+{% endblock %}
+
+{% block main_content %}
+    {% with entry=build.entry %}
+        <dl class="fb-summary"{% if build.progress_url %} data-fb-progress="{{ build.progress_url }}"{% endif %}>
+            <dt>{% trans "Action" %}</dt>
+            <dd>{{ entry.kind_label }}</dd>
+
+            <dt>{% trans "Outcome" %}</dt>
+            <dd><span class="w-status {{ entry.badge_class }}" data-fb-badge>{{ entry.badge_label }}</span></dd>
+
+            <dt>{% trans "Started" %}</dt>
+            <dd>{{ entry.started_at|date:"j M Y H:i:s" }}</dd>
+
+            <dt>{% trans "Finished" %}</dt>
+            <dd>
+                {% if build.finished_at %}
+                    {{ build.finished_at|date:"j M Y H:i:s" }}
+                {% else %}
+                    <span class="fb-nothing">{% trans "Not yet" %}</span>
+                {% endif %}
+            </dd>
+
+            <dt>{% trans "Took" %}</dt>
+            <dd data-fb-duration>{{ entry.duration }}</dd>
+
+            <dt>{% trans "What it did" %}</dt>
+            <dd>
+                {% if entry.figures %}
+                    <span class="fb-figures">
+                        {% for figure in entry.figures %}
+                            <span><span class="fb-figure-label">{{ figure.label }}</span> {{ figure.text }}</span>
+                        {% endfor %}
+                    </span>
+                {% else %}
+                    <span class="fb-nothing">&mdash;</span>
+                {% endif %}
+            </dd>
+
+            {% if build.stopped_in %}
+                <dt>{% trans "Stopped in" %}</dt>
+                <dd data-fb-stopped-in>{{ build.stopped_in }}</dd>
+            {% endif %}
+
+            {% if entry.error %}
+                <dt>{{ entry.error_label }}</dt>
+                <dd><code class="fb-error">{{ entry.error }}</code></dd>
+            {% endif %}
+        </dl>
+    {% endwith %}
+
+    {% if build.phases %}
+        <h2 class="w-h3">{% trans "Phases" %}</h2>
+        <table class="fb-phases">
+            <thead>
+                <tr>
+                    <th scope="col">{% trans "Phase" %}</th>
+                    <th scope="col">{% trans "Status" %}</th>
+                    <th scope="col">{% trans "Took" %}</th>
+                    <th scope="col">{% trans "Progress" %}</th>
+                </tr>
+            </thead>
+            <tbody data-fb-phases>
+                {% for phase in build.phases %}
+                    <tr>
+                        <td>{{ phase.name }}</td>
+                        <td>{% status label=phase.status_label classname=phase.status_class %}</td>
+                        <td>{{ phase.duration }}</td>
+                        <td>{{ phase.counter }} <span class="fb-phase-label">{{ phase.label }}</span></td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+
+    {% if build.timeline_url %}
+        <a class="button button-secondary bicolor button--icon" href="{{ build.timeline_url }}">
+            {% icon name="history" wrapped=1 %}{% trans "Timeline of this run" %}
+        </a>
+    {% endif %}
+
+    {% if build.lines %}
+        <section class="fb-panel">
+            <header class="fb-panel-header">
+                <h2>{% trans "Warnings and errors" %}</h2>
+                {% if build.dropped_note %}<span class="fb-panel-note">{{ build.dropped_note }}</span>{% endif %}
+            </header>
+            <ol class="fb-lines">
+                {% for line in build.lines %}
+                    <li>
+                        <span class="fb-line-meta">{{ line.at|date:"H:i:s" }}</span>
+                        <span class="fb-line-level-{{ line.level }}">{{ line.level }}</span>
+                        <span class="fb-line-meta">{{ line.logger }}</span>
+                        {{ line.message }}
+                    </li>
+                {% endfor %}
+            </ol>
+        </section>
+    {% endif %}
+
+    {% if build.traceback %}
+        <section class="fb-panel">
+            <header class="fb-panel-header">
+                <h2>{% trans "Traceback" %}</h2>
+            </header>
+            <pre class="fb-traceback">{{ build.traceback }}</pre>
+        </section>
+    {% endif %}
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const summary = document.querySelector('[data-fb-progress]');
+            if (!summary) {
+                return;
+            }
+            const url = summary.dataset.fbProgress;
+            const badge = summary.querySelector('[data-fb-badge]');
+            const duration = summary.querySelector('[data-fb-duration]');
+            const POLL_MS = 3000;
+
+            function cell(row, text) {
+                const td = document.createElement('td');
+                td.textContent = text;
+                row.appendChild(td);
+                return td;
+            }
+
+            function drawPhases(phases) {
+                const body = document.querySelector('[data-fb-phases]');
+                if (!body) {
+                    /* Opened before the first phase: the table comes with a reload. */
+                    if (phases.length > 0) {
+                        window.location.reload();
+                    }
+                    return;
+                }
+                body.replaceChildren(...phases.map(function (phase) {
+                    const row = document.createElement('tr');
+                    cell(row, phase.name);
+                    const status = document.createElement('span');
+                    status.className = 'w-status ' + phase.status_class;
+                    status.textContent = phase.status_label;
+                    cell(row, '').appendChild(status);
+                    cell(row, phase.duration);
+                    const progress = cell(row, phase.counter + ' ');
+                    const label = document.createElement('span');
+                    label.className = 'fb-phase-label';
+                    label.textContent = phase.label;
+                    progress.appendChild(label);
+                    return row;
+                }));
+            }
+
+            function poll() {
+                fetch(url, {credentials: 'same-origin', headers: {Accept: 'application/json'}})
+                    .then(function (response) {
+                        if (!response.ok) {
+                            throw new Error(response.status);
+                        }
+                        return response.json();
+                    })
+                    .then(function (build) {
+                        if (!build.running) {
+                            /* Final: the figures, the finish and the error come with the page. */
+                            window.location.reload();
+                            return;
+                        }
+                        badge.className = 'w-status ' + build.badge_class;
+                        badge.textContent = build.badge_label;
+                        duration.textContent = build.duration;
+                        drawPhases(build.phases);
+                        window.setTimeout(poll, POLL_MS);
+                    })
+                    .catch(function () {
+                        window.setTimeout(poll, POLL_MS);
+                    });
+            }
+
+            window.setTimeout(poll, POLL_MS);
+        });
+    </script>
+{% endblock %}

@@ -21,17 +21,23 @@ from django_celery_beat.models import IntervalSchedule, PeriodicTask
 
 from georiva.config.celery import app
 from georiva.core.build_discipline import build_attempt, dispatch_build, stand_down
-from georiva.events.context import EventContext, current_context, new_context, use_context
-from georiva.events.tasks import ChainedTask, EntryTask, SweepTask
+from georiva.core.build_discipline.tasks import ChainedBuildTask
+from georiva.events.context import EventContext, current_context, use_context
+from georiva.events.tasks import EntryTask, SweepTask
 
 logger = logging.getLogger(__name__)
 
 
 @app.task(
     name="georiva_publisher_forti.tasks.publish_forti_area",
-    base=ChainedTask,
+    # A failure before the build starts — refused for want of an event context,
+    # raised before this body runs — releases the claim and fails with backoff,
+    # rather than leaving the row BUILDING until the lock expires (ADR 0054 §8).
+    base=ChainedBuildTask,
+    build_model="georiva_publisher_forti.FortiPublication",
+    build_log_model="georiva_publisher_forti.FortiPublicationBuildLog",
     bind=True,
-    max_retries=0,  # failures go to FAILED; the sweep retries
+    max_retries=0,  # failures go to FAILED; the sweep retries after the backoff
     acks_late=True,
     queue="georiva-processing",
 )
@@ -44,8 +50,7 @@ def publish_forti_area(self, publication_id: int, claim: str = "") -> None:
     replacement.
     """
     from .models import FortiPublication, FortiPublicationBuildLog
-    from .planner import NothingToPublish
-    from .publisher import publish
+    from .publisher import publish, record_failed
 
     try:
         publication = FortiPublication.objects.select_related(
@@ -60,19 +65,20 @@ def publish_forti_area(self, publication_id: int, claim: str = "") -> None:
     if stand_down(publication, claim):
         return
 
-    publication.refresh_build_lock(f"celery-{self.request.id or 'unknown'}")
+    publication.refresh_build_lock(f"{FortiPublication.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}")
 
+    # Neither ``NothingToPublish`` nor ``ConfigurationRefused`` reaches the arm
+    # below: ``build_attempt`` ends the first NO_DATA (nobody has to change
+    # anything — a run closing marks it stale) and the second BLOCKED, and
+    # swallows both (ADR 0054).
+    facts = None
     try:
         with build_attempt(FortiPublicationBuildLog, publication) as facts:
             publish(publication, facts)
-    except NothingToPublish as exc:
-        # Retrying cannot help until more data arrives, and the sweep would
-        # otherwise re-dispatch this every five minutes forever.
-        logger.info("publish_forti_area: %s — %s", publication.area_key, exc)
-        publication.mark_no_data()
     except Exception as exc:
         logger.exception("publish_forti_area: failed for %s", publication.area_key)
         publication.mark_failed(str(exc))
+        record_failed(publication, str(exc), facts.attempt_pk if facts is not None else None)
 
 
 def dispatch_publish(publication_id: int, claimed_by: str = "signal", force: bool = False) -> bool:
@@ -96,7 +102,8 @@ def sweep_forti_publications() -> None:
     died mid-build, a publication created while its run was already closed, a
     task lost between claim and queue.
 
-    Core's ``sweep_builds`` less its one loop, because each publish has to be
+    Core's ``sweep_builds`` — recover, re-check the blocked, dispatch — less
+    its one loop, because each publish has to be
     dispatched in the chain of the run it will publish: a sweep runs under
     ``sweep:<name>``, and a publish it revives belongs to the story that run
     is already part of, not to a new one per pass.
@@ -106,6 +113,12 @@ def sweep_forti_publications() -> None:
     reset = FortiPublication.reset_stale_locks()
     if reset:
         logger.info("FortiPublication: reset %d stale lock(s)", reset)
+
+    # Something changed elsewhere — a collection made public, a variable added —
+    # by somebody who does not know this publication exists (ADR 0054 §3).
+    unblocked = FortiPublication.recheck_blocked()
+    if unblocked:
+        logger.info("FortiPublication: unblocked %d publication(s)", unblocked)
 
     dispatched = 0
     for publication in FortiPublication.get_buildable():
@@ -122,22 +135,14 @@ def _revival_context(publication) -> EventContext:
     The sweep exists for publishes that never completed — a worker that died, a
     task lost, a run closing while the previous publish was still in flight —
     and in every one of those the last publication belongs to the run *before*,
-    so its chain would file this publish under a story it is not part of.
-
-    The run is the planner's: the collection's latest closed one. A publication
-    with no closed run, or one closed before events were recorded, has no chain
-    to continue and starts one in its own organisation — a chain is
-    single-organisation, and one sweep pass crosses all of them.
+    so its chain would file this publish under a story it is not part of. See
+    :func:`~.publisher.run_chain`.
     """
-    from georiva.ingestion.models import RunIngestion, RunIngestionClosed
+    from .publisher import run_chain
 
     sweep = current_context()
     actor = sweep.actor if sweep is not None else f"sweep:{sweep_forti_publications.sweep_name}"
-    run = RunIngestion.latest_closed(publication.collection)
-    closed = RunIngestionClosed.objects.filter(run=run).order_by("-occurred_at").first() if run else None
-    if closed is None:
-        return new_context(actor=actor, organisation_id=publication.organisation.pk)
-    return EventContext(correlation_id=closed.correlation_id, actor=actor, organisation_id=closed.organisation_id)
+    return run_chain(publication, actor)
 
 
 @app.task(

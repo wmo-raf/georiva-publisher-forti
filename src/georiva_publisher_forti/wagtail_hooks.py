@@ -77,8 +77,11 @@ import logging
 
 from django.contrib import messages
 from django.forms.models import ModelChoiceIterator
+from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import path, reverse, reverse_lazy
+from django.utils import timezone
+from django.utils.formats import date_format
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_POST
@@ -96,11 +99,10 @@ from georiva.core.menus import PUBLICATIONS_MENU_HOOK
 from georiva.organisations.access import get_org_object_or_404
 from georiva.organisations.scoping import OrgScopedViewSetMixin
 
-from . import forms, history, readiness, verification
+from . import forms, history, now, readiness, verification
 from .area import AreaPanel, recent_item_extents
-from .models import FortiPublication
-
-SNIPPET = "wagtailsnippets_georiva_publisher_forti_fortipublication"
+from .links import SNIPPET, inspect_url
+from .models import FortiPublication, FortiPublicationBuildLog
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +267,7 @@ class FortiPublicationInspectView(InspectView):
         context["readiness"] = readiness.report(self.object)
         context["mapping"] = forms.mapping_summary(self.object)
         context["history"] = history.report(self.object)
+        context["now"] = now.report(self.object)
         context["mapping_url"] = reverse("forti_publication_mapping", args=[self.object.pk])
         context["queue_rebuild_url"] = reverse("forti_publication_queue_rebuild", args=[self.object.pk])
         context["try_it"] = {
@@ -346,6 +349,13 @@ class FortiPublicationEditView(ForecastCollectionsOnlyMixin, EditView):
         """Back to the inspect page, where the consequence of the edit shows."""
         return inspect_url(self.object)
 
+    def save_instance(self):
+        """A saved publication is retried now, not after its backoff (ADR 0054 §6)."""
+        instance = super().save_instance()
+        # Wagtail says it was saved; this says only what still blocks it.
+        say_what_happens_next(self.request, instance)
+        return instance
+
 
 class FortiPublicationViewSet(OrgScopedViewSetMixin, SnippetViewSet):
     model = FortiPublication
@@ -417,6 +427,16 @@ def register_forti_admin_urls():
             "forti/publication/<int:publication_pk>/queue-rebuild/",
             queue_rebuild,
             name="forti_publication_queue_rebuild",
+        ),
+        path(
+            "forti/publication/<int:publication_pk>/builds/<int:build_pk>/",
+            build_page,
+            name="forti_publication_build",
+        ),
+        path(
+            "forti/publication/<int:publication_pk>/builds/<int:build_pk>/progress.json",
+            build_progress,
+            name="forti_publication_build_progress",
         ),
         path(
             "forti/area/items/",
@@ -503,11 +523,6 @@ def verification_panel(request):
     return render(request, "georiva_publisher_forti/verification_panel.html", context)
 
 
-def inspect_url(publication) -> str:
-    """Where every save of a publication returns to — see the module docstring."""
-    return reverse(f"{SNIPPET}:inspect", args=[publication.pk])
-
-
 def _scoped_publication(request, publication_pk):
     """This organisation's publication or a 404, with the two joins every
     hand-written page reads on the way to a breadcrumb."""
@@ -516,6 +531,25 @@ def _scoped_publication(request, publication_pk):
         FortiPublication.objects.select_related("collection", "collection__catalog"),
         pk=publication_pk,
     )
+
+
+def blocked_message(publication, reason: str) -> str:
+    return _("%(slug)s cannot be published yet: %(reason)s") % {"slug": publication.slug, "reason": reason}
+
+
+def say_what_happens_next(request, publication, saved: str = "") -> None:
+    """After a configuration save: published within minutes, or why not.
+
+    The save itself resets the backoff and lifts a cleared block
+    (:meth:`~.models.FortiPublication.configuration_saved`), so "within a few
+    minutes" is true — the next sweep tries. ``saved`` is what was saved, said
+    first; without it, a save that still publishes says nothing.
+    """
+    reason = publication.configuration_saved()
+    if reason:
+        messages.warning(request, f"{saved} {blocked_message(publication, reason)}".strip())
+    elif saved:
+        messages.success(request, f"{saved} {_('It will be published within a few minutes.')}")
 
 
 def mapping_page(request, publication_pk):
@@ -534,7 +568,7 @@ def mapping_page(request, publication_pk):
         form = forms.VariableMappingForm(publication, request.POST)
         if form.is_valid():
             form.save()
-            messages.success(request, _("The variables of %s are saved.") % publication.slug)
+            say_what_happens_next(request, publication, _("The variables of %s are saved.") % publication.slug)
             return redirect(inspect_url(publication))
     else:
         form = forms.VariableMappingForm(publication)
@@ -561,6 +595,62 @@ def mapping_page(request, publication_pk):
     return render(request, "georiva_publisher_forti/mapping_page.html", context)
 
 
+def build_page(request, publication_pk, build_pk):
+    """One publish attempt or retention pass, on a page of its own.
+
+    The row exists from the moment a publish starts (core ADR 0055 §1), so this
+    page answers both "what is it doing" and "what did it do". The attempt is
+    looked up under its publication, and the publication under the active
+    organisation, so another organisation's attempt — or this organisation's
+    under the wrong publication — is not found. Read-only, so anybody who may
+    see the publication may see it. What it says is decided in :mod:`~.history`.
+    """
+    publication, attempt = _scoped_attempt(request, publication_pk, build_pk)
+    build = history.build(attempt)
+    label = _("%(kind)s of %(when)s") % {
+        "kind": build.entry.kind_label,
+        "when": date_format(timezone.localtime(build.entry.started_at), "j M Y H:i"),
+    }
+
+    context = {
+        "breadcrumbs_items": [
+            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+            {"url": reverse(f"{SNIPPET}:list"), "label": _("Forti publications")},
+            {"url": inspect_url(publication), "label": publication.slug},
+            {"url": None, "label": label},
+        ],
+        "header_title": f"{label} — {publication.slug}",
+        "header_icon": "history",
+        "publication": publication,
+        "build": build,
+    }
+    return render(request, "georiva_publisher_forti/build_page.html", context)
+
+
+def build_progress(request, publication_pk, build_pk):
+    """The attempt as a page watching it polls it while it runs (#843).
+
+    Scoped exactly as :func:`build_page` — it is the same row, read the same way,
+    only smaller. No Redis: a build takes minutes and the row is saved every few
+    seconds, so reading the row is all watching needs (core ADR 0055).
+    """
+    _, attempt = _scoped_attempt(request, publication_pk, build_pk)
+    return JsonResponse(history.build(attempt).as_json())
+
+
+def _scoped_attempt(request, publication_pk, build_pk):
+    """The publication under the active organisation, and the attempt under it,
+    so another organisation's attempt — or this organisation's under the wrong
+    publication — is not found."""
+    publication = _scoped_publication(request, publication_pk)
+    attempt = get_org_object_or_404(
+        request,
+        FortiPublicationBuildLog.objects.filter(publication=publication),
+        pk=build_pk,
+    )
+    return publication, attempt
+
+
 @require_POST
 def queue_rebuild(request, publication_pk):
     """Re-queue a publication for the next sweep.
@@ -580,9 +670,16 @@ def queue_rebuild(request, publication_pk):
     if publication.queue_rebuild():
         messages.success(request, _("%s will be republished within a few minutes.") % publication.slug)
     else:
-        messages.warning(
-            request,
-            _("%s is being published right now — try again once it finishes.") % publication.slug,
-        )
+        # Refused for one of two reasons, told apart by the status it left: a
+        # reason only a person can fix (now BLOCKED), or a live claim — a dead
+        # one is reset by ``queue_rebuild`` itself, so "right now" is true.
+        publication.refresh_from_db()
+        if publication.status == FortiPublication.Status.BLOCKED:
+            messages.warning(request, blocked_message(publication, publication.blocked_because))
+        else:
+            messages.warning(
+                request,
+                _("%s is being published right now — try again once it finishes.") % publication.slug,
+            )
 
     return redirect(inspect_url(publication))
