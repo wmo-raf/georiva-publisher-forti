@@ -36,6 +36,9 @@ looking for a fault that is not there.
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from django.urls import reverse
+from django.utils import timezone
+
 #: A ceiling, not an editorial decision. What bounds this page in normal
 #: operation is retention: rows older than thirty days are deleted by the daily
 #: pass, and thirty days of the busiest plausible cadence — four runs a day and
@@ -54,6 +57,10 @@ PUBLISHED = "published"
 UNCHANGED = "unchanged"
 PRUNED = "pruned"
 FAILED = "failed"
+#: Not an outcome yet: the row exists because the attempt has started (core
+#: ADR 0055). Holding no figures and no finish time, it would otherwise read as
+#: a failure that died at once or a publish with nothing to do.
+RUNNING = "running"
 
 #: What each badge says out loud. "Nothing to do" rather than "unchanged"
 #: because the row is an *attempt*, and what an operator wants to know is what
@@ -63,6 +70,7 @@ BADGE_LABELS = {
     UNCHANGED: "nothing to do",
     PRUNED: "cleaned up",
     FAILED: "failed",
+    RUNNING: "running",
 }
 
 #: The colour each badge is emphasised in, in Wagtail's own utility classes and
@@ -76,6 +84,7 @@ BADGE_CLASSES = {
     PRUNED: "w-text-positive-100",
     UNCHANGED: "w-text-grey-400",
     FAILED: "w-text-critical-200",
+    RUNNING: "w-text-info-100",
 }
 
 #: What a failure says when the exception did not. ``build_attempt`` stores
@@ -130,6 +139,8 @@ class Entry:
     duration: str
     figures: tuple[Figure, ...]
     error: str = ""
+    #: The attempt's own page (:func:`~.wagtail_hooks.build_page`).
+    url: str = ""
 
     @property
     def badge_label(self) -> str:
@@ -154,6 +165,37 @@ class History:
         return self.total > len(self.entries)
 
 
+@dataclass(frozen=True)
+class Build:
+    """One attempt as its own page shows it: the history's line, and what only
+    the page has room for.
+
+    Plain values throughout, so the same object can be rendered or sent as JSON
+    to a page watching the attempt (#843).
+    """
+
+    entry: Entry
+    finished_at: datetime | None
+    #: The chain the attempt ran in, if it ran in one (core ADR 0055 §6).
+    correlation_id: str = ""
+    timeline_url: str = ""
+
+    @property
+    def is_running(self) -> bool:
+        return self.entry.badge == RUNNING
+
+
+def build(row) -> Build:
+    """One attempt, for its page."""
+    correlation = row.correlation_id
+    return Build(
+        entry=entry(row),
+        finished_at=row.finished_at,
+        correlation_id=str(correlation) if correlation else "",
+        timeline_url=reverse("events_timeline", args=[correlation]) if correlation else "",
+    )
+
+
 def report(publication) -> History:
     """One publication's history, most recent first.
 
@@ -165,21 +207,34 @@ def report(publication) -> History:
     seeing" must not cost the fetching of what is not being seen.
     """
     rows = publication.build_logs.all()[:SHOWN_ROWS]
-    entries = tuple(_entry(row) for row in rows)
+    entries = tuple(entry(row) for row in rows)
     total = publication.build_logs.count() if len(entries) == SHOWN_ROWS else len(entries)
     return History(entries=entries, total=total)
 
 
-def _entry(row) -> Entry:
+def entry(row) -> Entry:
+    """One row made readable — the history's line, and the head of its build page."""
     is_retention = row.kind == row.Kind.GC
     return Entry(
         kind_label=RETENTION_LABEL if is_retention else PUBLISH_LABEL,
         badge=_badge(row, is_retention),
         started_at=row.started_at,
-        duration=_duration(row.duration),
+        duration=_took(row),
         figures=_figures(row),
         error=_error(row),
+        url=build_url(row),
     )
+
+
+def build_url(row) -> str:
+    return reverse("forti_publication_build", args=[row.publication_id, row.pk])
+
+
+def _took(row) -> str:
+    """How long it took, or — while it runs — how long it has been going."""
+    if row.duration is None:
+        return f"{_duration(timezone.now() - row.started_at)} so far"
+    return _duration(row.duration)
 
 
 def _error(row) -> str:
@@ -190,7 +245,10 @@ def _error(row) -> str:
 
 
 def _badge(row, is_retention: bool) -> str:
-    """Four states out of two columns, decided here and not in the template.
+    """Five states out of two columns, decided here and not in the template.
+
+    ``running`` is read first: a row that has started and not finished holds no
+    figures, and every later test would mistake it for an outcome.
 
     A retention pass that pruned nothing is never recorded —
     ``prune_forti_publications`` writes a success row only when something went —
@@ -208,6 +266,8 @@ def _badge(row, is_retention: bool) -> str:
     would settle it, and is a change to what is recorded rather than to what is
     rendered.
     """
+    if row.outcome == row.Outcome.RUNNING:
+        return RUNNING
     if row.outcome == row.Outcome.FAILURE:
         return FAILED
     if is_retention:

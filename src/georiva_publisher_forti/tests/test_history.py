@@ -27,6 +27,7 @@ from datetime import timedelta
 from django.test import TestCase
 from django.utils import timezone
 
+from georiva.core.build_discipline import build_attempt
 from georiva_publisher_forti import history
 from georiva_publisher_forti.models import FortiPublicationBuildLog
 
@@ -187,6 +188,42 @@ class FailedAttemptTests(HistoryTestCase):
 
         self.assertEqual(entry.figures, ())
         self.assertEqual(entry.error, "NothingToPublish: has no closed run")
+
+
+class RunningAttemptTests(HistoryTestCase):
+    """An attempt whose row exists because it has started, and nothing else yet.
+
+    Build discipline opens the row when the build starts (core ADR 0055), so a
+    publish in progress is on the page. It holds no figures and no finish time,
+    which is what an up-to-date publish (no objects) and a failure that died at
+    once (no figures) look like too — the outcome column is what tells them
+    apart, and it is read before either.
+    """
+
+    def test_a_publish_in_progress_is_shown_as_running(self):
+        with build_attempt(FortiPublicationBuildLog, self.publication):
+            entry = self.only()
+
+        self.assertEqual(entry.badge, history.RUNNING)
+        self.assertEqual(entry.badge_label, "running")
+        self.assertEqual(entry.error, "")
+
+    def test_a_publish_in_progress_says_how_long_it_has_been_running(self):
+        with build_attempt(FortiPublicationBuildLog, self.publication):
+            FortiPublicationBuildLog.objects.update(started_at=timezone.now() - timedelta(minutes=4, seconds=30))
+            entry = self.only()
+
+        self.assertEqual(entry.duration, "4 min 30 s so far")
+
+
+class LinkTests(HistoryTestCase):
+    def test_every_row_links_to_its_build_page(self):
+        row = self.record(**PUBLISHED)
+
+        self.assertEqual(
+            self.only().url,
+            f"/admin/forti/publication/{self.publication.pk}/builds/{row.pk}/",
+        )
 
 
 class RetentionPassTests(HistoryTestCase):

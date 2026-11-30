@@ -1,0 +1,108 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    One attempt, opened from its line in the publish history.
+
+    Every word here was decided in `history.build` — the badge, the duration,
+    which figures the attempt reached — and arrives as a value, for the reason
+    the history panel gives: a distinction drawn in a template is one nobody
+    tests. Later tickets add the attempt's phases (#843) and the warnings and
+    traceback it kept (#844) as sections below the summary.
+{% endcomment %}
+
+{% block titletag %}{{ header_title }}{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .fb-summary {
+            display: grid;
+            grid-template-columns: max-content 1fr;
+            gap: 0.5em 1.5em;
+            margin: 0 0 1.5em;
+            max-width: 48em;
+        }
+
+        .fb-summary dt {
+            color: var(--w-color-grey-400);
+        }
+
+        .fb-summary dd {
+            margin: 0;
+        }
+
+        .fb-figures {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.2em 1.1em;
+        }
+
+        .fb-figure-label {
+            color: var(--w-color-grey-400);
+            font-size: 0.85em;
+        }
+
+        .fb-nothing {
+            color: var(--w-color-grey-400);
+        }
+
+        .fb-error {
+            display: block;
+            max-width: 64em;
+            white-space: pre-wrap;
+            word-break: break-word;
+            color: var(--w-color-critical-200);
+        }
+    </style>
+{% endblock %}
+
+{% block main_content %}
+    {% with entry=build.entry %}
+        <dl class="fb-summary">
+            <dt>{% trans "Action" %}</dt>
+            <dd>{{ entry.kind_label }}</dd>
+
+            <dt>{% trans "Outcome" %}</dt>
+            <dd><span class="w-status {{ entry.badge_class }}">{{ entry.badge_label }}</span></dd>
+
+            <dt>{% trans "Started" %}</dt>
+            <dd>{{ entry.started_at|date:"j M Y H:i:s" }}</dd>
+
+            <dt>{% trans "Finished" %}</dt>
+            <dd>
+                {% if build.finished_at %}
+                    {{ build.finished_at|date:"j M Y H:i:s" }}
+                {% else %}
+                    <span class="fb-nothing">{% trans "Not yet" %}</span>
+                {% endif %}
+            </dd>
+
+            <dt>{% trans "Took" %}</dt>
+            <dd>{{ entry.duration }}</dd>
+
+            <dt>{% trans "What it did" %}</dt>
+            <dd>
+                {% if entry.figures %}
+                    <span class="fb-figures">
+                        {% for figure in entry.figures %}
+                            <span><span class="fb-figure-label">{{ figure.label }}</span> {{ figure.text }}</span>
+                        {% endfor %}
+                    </span>
+                {% else %}
+                    <span class="fb-nothing">&mdash;</span>
+                {% endif %}
+            </dd>
+
+            {% if entry.error %}
+                <dt>{% trans "Error" %}</dt>
+                <dd><code class="fb-error">{{ entry.error }}</code></dd>
+            {% endif %}
+        </dl>
+    {% endwith %}
+
+    {% if build.timeline_url %}
+        <a class="button button-secondary bicolor button--icon" href="{{ build.timeline_url }}">
+            {% icon name="history" wrapped=1 %}{% trans "Timeline of this run" %}
+        </a>
+    {% endif %}
+{% endblock %}
