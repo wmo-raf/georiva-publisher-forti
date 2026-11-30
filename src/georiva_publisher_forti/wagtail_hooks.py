@@ -99,7 +99,7 @@ from georiva.core.menus import PUBLICATIONS_MENU_HOOK
 from georiva.organisations.access import get_org_object_or_404
 from georiva.organisations.scoping import OrgScopedViewSetMixin
 
-from . import forms, history, readiness, verification
+from . import forms, history, now, readiness, verification
 from .area import AreaPanel, recent_item_extents
 from .models import FortiPublication, FortiPublicationBuildLog
 
@@ -268,6 +268,7 @@ class FortiPublicationInspectView(InspectView):
         context["readiness"] = readiness.report(self.object)
         context["mapping"] = forms.mapping_summary(self.object)
         context["history"] = history.report(self.object)
+        context["now"] = now.report(self.object)
         context["mapping_url"] = reverse("forti_publication_mapping", args=[self.object.pk])
         context["queue_rebuild_url"] = reverse("forti_publication_queue_rebuild", args=[self.object.pk])
         context["try_it"] = {
@@ -348,6 +349,14 @@ class FortiPublicationEditView(ForecastCollectionsOnlyMixin, EditView):
     def get_success_url(self):
         """Back to the inspect page, where the consequence of the edit shows."""
         return inspect_url(self.object)
+
+    def save_instance(self):
+        """A saved publication is retried now, not after its backoff (ADR 0054 §6)."""
+        instance = super().save_instance()
+        reason = instance.configuration_saved()
+        if reason:
+            messages.warning(self.request, blocked_message(instance, reason))
+        return instance
 
 
 class FortiPublicationViewSet(OrgScopedViewSetMixin, SnippetViewSet):
@@ -531,6 +540,24 @@ def _scoped_publication(request, publication_pk):
     )
 
 
+def blocked_message(publication, reason: str) -> str:
+    return _("%(slug)s cannot be published yet: %(reason)s") % {"slug": publication.slug, "reason": reason}
+
+
+def say_what_happens_next(request, publication, saved: str) -> None:
+    """After a configuration save: published within minutes, or why not.
+
+    The save itself resets the backoff and lifts a cleared block
+    (:meth:`~.models.FortiPublication.configuration_saved`), so "within a few
+    minutes" is true — the next sweep tries.
+    """
+    reason = publication.configuration_saved()
+    if reason:
+        messages.warning(request, f"{saved} {blocked_message(publication, reason)}")
+    else:
+        messages.success(request, f"{saved} {_('It will be published within a few minutes.')}")
+
+
 def mapping_page(request, publication_pk):
     """The slots, on the page that knows which collection they are of.
 
@@ -547,7 +574,7 @@ def mapping_page(request, publication_pk):
         form = forms.VariableMappingForm(publication, request.POST)
         if form.is_valid():
             form.save()
-            messages.success(request, _("The variables of %s are saved.") % publication.slug)
+            say_what_happens_next(request, publication, _("The variables of %s are saved.") % publication.slug)
             return redirect(inspect_url(publication))
     else:
         form = forms.VariableMappingForm(publication)
@@ -649,9 +676,16 @@ def queue_rebuild(request, publication_pk):
     if publication.queue_rebuild():
         messages.success(request, _("%s will be republished within a few minutes.") % publication.slug)
     else:
-        messages.warning(
-            request,
-            _("%s is being published right now — try again once it finishes.") % publication.slug,
-        )
+        # Refused for one of two reasons, told apart by the status it left: a
+        # reason only a person can fix (now BLOCKED), or a live claim — a dead
+        # one is reset by ``queue_rebuild`` itself, so "right now" is true.
+        publication.refresh_from_db()
+        if publication.status == FortiPublication.Status.BLOCKED:
+            messages.warning(request, blocked_message(publication, publication.blocked_because))
+        else:
+            messages.warning(
+                request,
+                _("%s is being published right now — try again once it finishes.") % publication.slug,
+            )
 
     return redirect(inspect_url(publication))

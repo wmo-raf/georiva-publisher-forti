@@ -26,7 +26,7 @@ from georiva.events.recording import record
 
 from . import derivations
 from . import parameters as params
-from .models import ACTOR, GENERATIONS_PER_REVISION, SINK_ROOT, PublicationWritten
+from .models import ACTOR, GENERATIONS_PER_REVISION, SINK_ROOT, PublicationFailed, PublicationWritten
 from .planner import NothingToPublish, PublicationRefused, latest_item_geometry, plan
 from .reader import WindowReader
 from .symbol import weather_symbol
@@ -192,6 +192,35 @@ def _record_written(publication, publish_plan, grid, facts: dict) -> None:
         objects_written=facts["objects_written"],
         versions_pruned=facts["versions_pruned"],
     )
+
+
+def record_failed(publication, facts: BuildFacts | None, exc: BaseException) -> None:
+    """``PublicationFailed``, in the chain the publish was dispatched in (georiva#845).
+
+    Called once the attempt is completed and the publication marked FAILED, so it
+    names the attempt the build page shows. Never raises: the publish has already
+    failed, and a failure to say so must not replace the reason it did.
+    """
+    try:
+        _record_attempt_event(PublicationFailed, publication, facts, str(exc))
+    except Exception:
+        logger.exception("%s: could not record the failed publish", publication.area_key)
+
+
+def _record_attempt_event(event_type, publication, facts: BuildFacts | None, error: str) -> None:
+    """One ``PublishAttemptEvent`` of ``event_type``; the chain's, or a new one in the publication's organisation."""
+    collection = publication.collection
+    with ensure_context(actor=ACTOR, organisation_id=publication.organisation.pk):
+        record(
+            event_type,
+            publication=publication,
+            build_attempt_id=facts.attempt_pk if facts is not None else None,
+            publication_slug=publication.slug,
+            area_key=publication.area_key,
+            collection_slug=collection.slug,
+            catalog_slug=collection.catalog.slug,
+            error=error,
+        )
 
 
 def _refresh_config(publication) -> None:
