@@ -190,6 +190,42 @@ class InspectPageTests(NowTestCase):
         self.assertContains(response, "Publishing since")
         self.assertNotContains(response, self.republish)
 
+    def test_a_running_publish_links_the_line_to_its_build(self):
+        self.set(status=FortiPublication.Status.BUILDING, locked_by="celery-abc", locked_at=timezone.now())
+        attempt = FortiPublicationBuildLog.open(self.publication, FortiPublicationBuildLog.Kind.BUILD)
+        build = reverse("forti_publication_build", args=[self.publication.pk, attempt.pk])
+
+        line = self.line(self.client.get(self.url))
+
+        self.assertIn(f'href="{build}"', line)
+        self.assertIn("Publishing since", line)
+
+    def test_a_queued_publish_has_no_build_link(self):
+        self.set(status=FortiPublication.Status.BUILDING, locked_by="sweep-1a2b3c4d", locked_at=timezone.now())
+
+        line = self.line(self.client.get(self.url))
+
+        self.assertIn("Queued since", line)
+        self.assertNotIn("/builds/", line)
+
+    def test_with_nothing_running_the_line_has_no_build_link(self):
+        """The history still links the finished attempt; the line does not."""
+        attempt = FortiPublicationBuildLog.open(self.publication, FortiPublicationBuildLog.Kind.BUILD)
+        attempt.complete(FortiPublicationBuildLog.Outcome.SUCCESS)
+        self.set(status=FortiPublication.Status.READY, built_at=timezone.now())
+        build = reverse("forti_publication_build", args=[self.publication.pk, attempt.pk])
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, build)
+        self.assertNotIn(build, self.line(response))
+
+    def line(self, response):
+        """The "Now" block alone — the history panel links every attempt."""
+        html = response.content.decode()
+        start = html.index('id="fi-now"')
+        return html[start : html.index("</div>", start)]
+
 
 class RepublishTests(NowTestCase):
     def setUp(self):
