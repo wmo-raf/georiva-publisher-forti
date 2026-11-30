@@ -3,8 +3,8 @@
     What this publication is doing right now, and what it serves.
 
     Every word is decided in `now.py` from the row's status and claim; this only
-    prints it. `now.attempt` is the running attempt's row while a publish runs,
-    which is what a link to its build page will hang off (forti#56).
+    prints it. While a publish runs, the sentence opens its build page
+    (`now.build_url`, forti#56).
 {% endcomment %}
 <style>
     .fn-now {
@@ -34,7 +34,11 @@
 <div class="fn-now" id="fi-now">
     <p class="fn-line">
         <span class="w-status {{ now.state_class }}">{{ now.label }}</span>
-        <span class="fn-sentence">{{ now.sentence }}</span>
+        {% if now.build_url %}
+            <a class="fn-sentence" href="{{ now.build_url }}">{{ now.sentence }}</a>
+        {% else %}
+            <span class="fn-sentence">{{ now.sentence }}</span>
+        {% endif %}
         {% if now.fix and can_change %}
             <a class="button button-small button-secondary" href="{{ now.fix.url }}">{{ now.fix.label }}</a>
         {% endif %}
