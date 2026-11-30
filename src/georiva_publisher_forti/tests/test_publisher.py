@@ -22,6 +22,7 @@ from unittest.mock import patch
 import numpy as np
 from django.test import TestCase
 
+from georiva.core.build_discipline import BuildFacts
 from georiva.core.models import Asset, Unit, Variable
 from georiva.core.publishing import MarkerOrderingError
 from georiva.harvest.testing import LocalStore, StoreArray, StoreVariable
@@ -672,6 +673,17 @@ class PublishFromStoreTests(StorePublishTestCase):
         self.assertAlmostEqual(self.first_value("wind_speed_10m"), 4.5, places=5)
         self.assertAlmostEqual(self.first_value("wind_from_direction_10m"), 120.0, places=5)
         self.assertAlmostEqual(self.first_value("air_temperature_2m"), 24.0, places=5)
+
+    def test_the_read_phase_says_how_much_the_store_reads_fetched(self):
+        # What a build page shows of an upstream: a slow one, or a large area (georiva#838).
+        self.close_run()
+        facts = BuildFacts()
+
+        publish(self.publication, facts)
+
+        read = next(phase for phase in facts.phases if phase["name"] == "read")
+        self.assertGreater(read["counts"]["bytes fetched"], 0)
+        self.assertGreater(read["counts"]["reads"], 0)
 
     def test_precipitation_stored_as_water_mass_per_area_publishes_in_millimetres(self):
         """1.5 kg m⁻² of water per 6-hour step is 1.5 mm over a 6-hour window."""
