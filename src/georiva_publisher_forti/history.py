@@ -166,6 +166,16 @@ class History:
 
 
 @dataclass(frozen=True)
+class Line:
+    """One warning or error the attempt logged while it ran (core ADR 0055 §5)."""
+
+    at: datetime | None
+    level: str
+    logger: str
+    message: str
+
+
+@dataclass(frozen=True)
 class Build:
     """One attempt as its own page shows it: the history's line, and what only
     the page has room for.
@@ -179,6 +189,13 @@ class Build:
     #: The chain the attempt ran in, if it ran in one (core ADR 0055 §6).
     correlation_id: str = ""
     timeline_url: str = ""
+    #: Warnings and errors logged in the attempt's context, oldest first.
+    lines: tuple[Line, ...] = ()
+    #: How many more were logged past the cap and not kept, said in words;
+    #: empty when none were.
+    dropped_note: str = ""
+    #: A failure's full traceback; empty otherwise.
+    traceback: str = ""
 
     @property
     def is_running(self) -> bool:
@@ -193,7 +210,28 @@ def build(row) -> Build:
         finished_at=row.finished_at,
         correlation_id=str(correlation) if correlation else "",
         timeline_url=reverse("events_timeline", args=[correlation]) if correlation else "",
+        lines=tuple(_line(line) for line in row.log_lines),
+        dropped_note=_dropped_note(row.log_lines_dropped),
+        traceback=row.traceback,
     )
+
+
+def _line(line: dict) -> Line:
+    at = line.get("at")
+    return Line(
+        at=datetime.fromisoformat(at) if at else None,
+        level=line.get("level", ""),
+        logger=line.get("logger", ""),
+        message=line.get("message", ""),
+    )
+
+
+def _dropped_note(dropped: int) -> str:
+    if not dropped:
+        return ""
+    if dropped == 1:
+        return "1 more line was logged and not kept."
+    return f"{dropped} more lines were logged and not kept."
 
 
 def report(publication) -> History:

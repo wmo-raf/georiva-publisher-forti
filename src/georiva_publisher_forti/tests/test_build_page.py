@@ -8,6 +8,7 @@ links to — the run's Timeline — is only right if the Correlation survived th
 hop onto the row.
 """
 
+import logging
 from unittest.mock import patch
 
 from django.urls import reverse
@@ -103,6 +104,48 @@ class BuildPageTests(BuildPageTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, "/events/timeline/")
+
+    def test_a_failed_publish_shows_what_it_logged_and_its_traceback(self):
+        capture = self.dispatching()
+        self.reopen_and_close()
+
+        def failing(publication, facts=None):
+            logging.getLogger("georiva_publisher_forti.publisher").warning("step 6 of 9 is missing")
+            raise RuntimeError("the bucket said no")
+
+        with patch.object(publisher, "publish", side_effect=failing):
+            capture.run_all()
+        attempt = FortiPublicationBuildLog.objects.get()
+        self.sign_in()
+
+        response = self.page(attempt)
+
+        self.assertContains(response, "Warnings and errors")
+        self.assertContains(response, "step 6 of 9 is missing")
+        self.assertContains(response, "Traceback")
+        self.assertContains(response, "in failing")
+
+    def test_lines_past_the_cap_are_counted_on_the_page(self):
+        with build_attempt(FortiPublicationBuildLog, self.publication):
+            pass
+        attempt = FortiPublicationBuildLog.objects.get()
+        FortiPublicationBuildLog.objects.update(
+            log_lines=[{"at": "2026-11-30T10:00:00+00:00", "level": "WARNING", "logger": "x", "message": "late step"}],
+            log_lines_dropped=4,
+        )
+        self.sign_in()
+
+        self.assertContains(self.page(attempt), "4 more lines were logged and not kept.")
+
+    def test_a_clean_publish_shows_neither_section(self):
+        self.publish_from_a_close()
+        attempt = FortiPublicationBuildLog.objects.get()
+        self.sign_in()
+
+        response = self.page(attempt)
+
+        self.assertNotContains(response, "Warnings and errors")
+        self.assertNotContains(response, "Traceback")
 
     def test_the_publish_history_links_to_the_page(self):
         self.publish_from_a_close()
