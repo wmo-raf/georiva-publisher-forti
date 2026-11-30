@@ -112,7 +112,11 @@ def point_major(packed: list[np.ndarray], point_count: int) -> bytes:
     return block.astype("<i2").tobytes(order="C")
 
 
-def stage_version(sink, area_key: str, version: int, grid, all_series: list[Series]) -> dict:
+#: The objects one version is staged as, in the order they are written.
+STAGED_OBJECTS = ("latitude", "longitude", "data", "meta.json")
+
+
+def stage_version(sink, area_key: str, version: int, grid, all_series: list[Series], each=None) -> dict:
     """Write one version's bytes. Returns what the markers will need.
 
     Everything here is an ordinary object, so the sink accepts all of it. The two
@@ -122,16 +126,24 @@ def stage_version(sink, area_key: str, version: int, grid, all_series: list[Seri
     ``area_key`` is the reader's whole name for this area, and it is one path
     segment: the four-part split in `client.go:150` skips any key with a fifth,
     silently. The caller derives it; nothing here may add a separator to it.
+
+    ``each``, if given, is called with each object's name (:data:`STAGED_OBJECTS`)
+    once it is written: the publish counts its write phase through it.
     """
     meta, packed = build_meta(all_series)
     prefix = f"{area_key}/{version}/{grid.identifier}"
 
-    written = [
-        sink.write(f"{prefix}/latitude", grid.latitude.tobytes()),
-        sink.write(f"{prefix}/longitude", grid.longitude.tobytes()),
-        sink.write(f"{prefix}/data", point_major(packed, grid.point_count)),
-        sink.write_json(f"{prefix}/meta.json", meta),
-    ]
+    writes = {
+        "latitude": lambda path: sink.write(path, grid.latitude.tobytes()),
+        "longitude": lambda path: sink.write(path, grid.longitude.tobytes()),
+        "data": lambda path: sink.write(path, point_major(packed, grid.point_count)),
+        "meta.json": lambda path: sink.write_json(path, meta),
+    }
+    written = []
+    for name in STAGED_OBJECTS:
+        written.append(writes[name](f"{prefix}/{name}"))
+        if each is not None:
+            each(name)
 
     logger.info(
         "staged %s v%d: %d point(s), %d value(s) per point, %d object(s)",

@@ -38,7 +38,7 @@ from .planner import NothingToPublish, PublicationRefused, latest_item_geometry,
 from .reader import WindowReader
 from .symbol import weather_symbol
 from .windows import find_windows
-from .writer import Series, completion_markers, stage_version
+from .writer import STAGED_OBJECTS, Series, completion_markers, stage_version
 
 logger = logging.getLogger(__name__)
 
@@ -101,11 +101,12 @@ def publish(publication, facts: BuildFacts | None = None) -> dict:
     facts.phase("transpose", total=len(publish_plan.parameters))
     all_series = _derive(publish_plan, grid, cubes, facts)
 
-    facts.phase("write")
+    facts.phase("write", total=len(STAGED_OBJECTS))
     sink = publication.sink()
-    staged = stage_version(sink, publication.area_key, publish_plan.version, grid, all_series)
+    staged = stage_version(
+        sink, publication.area_key, publish_plan.version, grid, all_series, each=lambda name: facts.advance(label=name)
+    )
     facts["objects_written"] = len(staged["objects"])
-    facts.advance(len(staged["objects"]))
 
     # Started before the transaction below, never inside it: a phase change is
     # saved straight away, and it has no business waiting on the publish's
@@ -321,6 +322,7 @@ def _read(publication, publish_plan, facts: BuildFacts):
     with values.session() as session:
         reader = WindowReader(session, publication.bbox)
         grid = reader.resolve(publish_plan.geometry_asset)
+        facts.count("points", grid.point_count)
 
         if publication.grid_id and publication.grid_id != grid.identifier:
             raise GridMoved(
