@@ -108,13 +108,19 @@ class WindowReader:
             )
         return field.data
 
-    def read_series(self, assets, in_unit: str) -> np.ndarray:
+    def read_series(self, assets, in_unit: str, each=None) -> np.ndarray:
         """One variable's whole run over the window, in ``in_unit``, as ``(time, point)``.
 
         Flattened row-major, matching ``grid.from_raster_window``'s ordering —
-        the point ordinal is the only thing tying a value to a place.
+        the point ordinal is the only thing tying a value to a place. ``each``,
+        if given, is called after every step read: the publish counts its read
+        phase through it.
         """
-        frames = [self.read(asset, in_unit).ravel(order="C") for asset in assets]
+        frames = []
+        for asset in assets:
+            frames.append(self.read(asset, in_unit).ravel(order="C"))
+            if each is not None:
+                each()
         return np.stack(frames)
 
 
