@@ -22,7 +22,7 @@ from django_celery_beat.models import IntervalSchedule, PeriodicTask
 from georiva.config.celery import app
 from georiva.core.build_discipline import build_attempt, dispatch_build, stand_down
 from georiva.core.build_discipline.tasks import ChainedBuildTask
-from georiva.events.context import EventContext, current_context, new_context, use_context
+from georiva.events.context import EventContext, current_context, use_context
 from georiva.events.tasks import EntryTask, SweepTask
 
 logger = logging.getLogger(__name__)
@@ -142,22 +142,14 @@ def _revival_context(publication) -> EventContext:
     The sweep exists for publishes that never completed — a worker that died, a
     task lost, a run closing while the previous publish was still in flight —
     and in every one of those the last publication belongs to the run *before*,
-    so its chain would file this publish under a story it is not part of.
-
-    The run is the planner's: the collection's latest closed one. A publication
-    with no closed run, or one closed before events were recorded, has no chain
-    to continue and starts one in its own organisation — a chain is
-    single-organisation, and one sweep pass crosses all of them.
+    so its chain would file this publish under a story it is not part of. See
+    :func:`~.publisher.run_chain`.
     """
-    from georiva.ingestion.models import RunIngestion, RunIngestionClosed
+    from .publisher import run_chain
 
     sweep = current_context()
     actor = sweep.actor if sweep is not None else f"sweep:{sweep_forti_publications.sweep_name}"
-    run = RunIngestion.latest_closed(publication.collection)
-    closed = RunIngestionClosed.objects.filter(run=run).order_by("-occurred_at").first() if run else None
-    if closed is None:
-        return new_context(actor=actor, organisation_id=publication.organisation.pk)
-    return EventContext(correlation_id=closed.correlation_id, actor=actor, organisation_id=closed.organisation_id)
+    return run_chain(publication, actor)
 
 
 @app.task(
