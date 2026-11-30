@@ -26,6 +26,7 @@ from georiva.events.recording import record
 
 from . import derivations
 from . import parameters as params
+from .history import BYTES_FETCHED
 from .models import (
     ACTOR,
     GENERATIONS_PER_REVISION,
@@ -338,12 +339,12 @@ def _read(publication, publish_plan, facts: BuildFacts):
                 f"or the source raster's geometry moved; both invalidate every stored ordinal."
             )
 
-        def each(slot):
+        def step_read(slot):
             _count_fetched(session, facts)
             facts.advance(label=slot)
 
         cubes = {
-            slot: reader.read_series(assets, in_unit=params.BY_SLOT[slot].units, each=lambda slot=slot: each(slot))
+            slot: reader.read_series(assets, in_unit=params.BY_SLOT[slot].units, each=lambda slot=slot: step_read(slot))
             for slot, assets in publish_plan.assets.items()
         }
     return grid, cubes
@@ -354,9 +355,9 @@ def _count_fetched(session, facts: BuildFacts) -> None:
     an operator can tell a slow upstream from a large area. A read of COGs
     fetches nothing a session counts, and says nothing."""
     fetched = session.fetched
-    if fetched.requests:
-        facts.count("bytes fetched", fetched.bytes)
-        facts.count("requests", fetched.requests)
+    if fetched.reads:
+        facts.count(BYTES_FETCHED, fetched.bytes)
+        facts.count("reads", fetched.reads)
 
 
 def _derive(publish_plan, grid, cubes, facts: BuildFacts) -> list[Series]:

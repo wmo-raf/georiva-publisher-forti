@@ -333,8 +333,11 @@ def _stopped_in(row) -> str:
     return next((phase.get("name", "") for phase in row.phases or () if phase.get("status") == progress.FAILED), "")
 
 
-#: Counts that are a number of bytes, read as a size: "1.2 MB fetched" (georiva#838).
-SIZE_COUNTS = {"bytes fetched": "fetched"}
+#: The count of the bytes a phase fetched from an upstream (georiva#838).
+BYTES_FETCHED = "bytes fetched"
+
+#: Counts that are a number of bytes, read as a size: "1.2 MB fetched".
+SIZE_COUNTS = {BYTES_FETCHED: "fetched"}
 
 
 def _count(name: str, value: int) -> str:

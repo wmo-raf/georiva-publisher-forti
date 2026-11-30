@@ -683,7 +683,7 @@ class PublishFromStoreTests(StorePublishTestCase):
 
         read = next(phase for phase in facts.phases if phase["name"] == "read")
         self.assertGreater(read["counts"]["bytes fetched"], 0)
-        self.assertGreater(read["counts"]["requests"], 0)
+        self.assertGreater(read["counts"]["reads"], 0)
 
     def test_precipitation_stored_as_water_mass_per_area_publishes_in_millimetres(self):
         """1.5 kg m⁻² of water per 6-hour step is 1.5 mm over a 6-hour window."""
