@@ -226,6 +226,52 @@ class LinkTests(HistoryTestCase):
         )
 
 
+class WhatWentWrongTests(HistoryTestCase):
+    """The warnings, errors and traceback an attempt kept (core ADR 0055 §5)."""
+
+    LINE = {
+        "at": "2026-11-30T10:02:03.500000+00:00",
+        "level": "WARNING",
+        "logger": "georiva_publisher_forti.reader",
+        "message": "step 6 is missing",
+    }
+
+    def test_the_lines_an_attempt_kept_are_on_its_page(self):
+        row = self.record(log_lines=[self.LINE, {**self.LINE, "level": "ERROR", "message": "the grid moved"}])
+
+        build = history.build(row)
+
+        self.assertEqual(
+            [(line.level, line.message) for line in build.lines],
+            [("WARNING", "step 6 is missing"), ("ERROR", "the grid moved")],
+        )
+        self.assertEqual(build.lines[0].logger, "georiva_publisher_forti.reader")
+        self.assertEqual(build.lines[0].at.second, 3)
+        self.assertEqual(build.dropped_note, "")
+
+    def test_lines_past_the_cap_are_counted(self):
+        row = self.record(log_lines=[self.LINE], log_lines_dropped=12)
+
+        self.assertEqual(history.build(row).dropped_note, "12 more lines were logged and not kept.")
+
+    def test_one_line_past_the_cap_is_counted_in_the_singular(self):
+        row = self.record(log_lines=[self.LINE], log_lines_dropped=1)
+
+        self.assertEqual(history.build(row).dropped_note, "1 more line was logged and not kept.")
+
+    def test_a_failure_carries_its_traceback(self):
+        row = self.record(
+            outcome=FAILURE, error="boom", traceback="Traceback (most recent call last):\nValueError: boom"
+        )
+
+        self.assertIn("ValueError: boom", history.build(row).traceback)
+
+    def test_a_clean_attempt_has_neither(self):
+        build = history.build(self.record(**PUBLISHED))
+
+        self.assertEqual((build.lines, build.dropped_note, build.traceback), ((), "", ""))
+
+
 class RetentionPassTests(HistoryTestCase):
     def test_a_retention_pass_is_labelled_as_one(self):
         self.record(kind=GC, versions_pruned=3)

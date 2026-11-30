@@ -6,8 +6,9 @@
     Every word here was decided in `history.build` — the badge, the duration,
     which figures the attempt reached — and arrives as a value, for the reason
     the history panel gives: a distinction drawn in a template is one nobody
-    tests. Later tickets add the attempt's phases (#843) and the warnings and
-    traceback it kept (#844) as sections below the summary.
+    tests. Below the summary: the warnings and errors the attempt logged and a
+    failure's traceback (#844), each shown only when there is one. Phases (#843)
+    are a section of their own.
 {% endcomment %}
 
 {% block titletag %}{{ header_title }}{% endblock %}
@@ -52,6 +53,68 @@
             white-space: pre-wrap;
             word-break: break-word;
             color: var(--w-color-critical-200);
+        }
+
+        .fb-panel {
+            max-width: 64em;
+            margin: 1.5em 0 0;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.4em;
+            overflow: hidden;
+        }
+
+        .fb-panel-header {
+            display: flex;
+            align-items: baseline;
+            gap: 1em;
+            padding: 0.6em 1em;
+            background: var(--w-color-surface-header);
+            border-bottom: 1px solid var(--w-color-border-furniture);
+        }
+
+        .fb-panel-header h2 {
+            margin: 0;
+            font-size: 1em;
+        }
+
+        .fb-panel-note {
+            color: var(--w-color-text-meta);
+            font-size: 0.85em;
+        }
+
+        .fb-lines {
+            list-style: none;
+            margin: 0;
+            padding: 0.5em 1em;
+            font-family: var(--w-font-mono, monospace);
+            font-size: 0.85em;
+        }
+
+        .fb-lines li {
+            padding: 0.2em 0;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .fb-line-meta {
+            color: var(--w-color-text-meta);
+        }
+
+        .fb-line-level-ERROR,
+        .fb-line-level-CRITICAL {
+            color: var(--w-color-critical-200);
+        }
+
+        .fb-line-level-WARNING {
+            color: var(--w-color-warning-100);
+        }
+
+        .fb-traceback {
+            margin: 0;
+            padding: 0.75em 1em;
+            overflow-x: auto;
+            font-size: 0.85em;
+            white-space: pre;
         }
     </style>
 {% endblock %}
@@ -104,5 +167,33 @@
         <a class="button button-secondary bicolor button--icon" href="{{ build.timeline_url }}">
             {% icon name="history" wrapped=1 %}{% trans "Timeline of this run" %}
         </a>
+    {% endif %}
+
+    {% if build.lines %}
+        <section class="fb-panel">
+            <header class="fb-panel-header">
+                <h2>{% trans "Warnings and errors" %}</h2>
+                {% if build.dropped_note %}<span class="fb-panel-note">{{ build.dropped_note }}</span>{% endif %}
+            </header>
+            <ol class="fb-lines">
+                {% for line in build.lines %}
+                    <li>
+                        <span class="fb-line-meta">{{ line.at|date:"H:i:s" }}</span>
+                        <span class="fb-line-level-{{ line.level }}">{{ line.level }}</span>
+                        <span class="fb-line-meta">{{ line.logger }}</span>
+                        {{ line.message }}
+                    </li>
+                {% endfor %}
+            </ol>
+        </section>
+    {% endif %}
+
+    {% if build.traceback %}
+        <section class="fb-panel">
+            <header class="fb-panel-header">
+                <h2>{% trans "Traceback" %}</h2>
+            </header>
+            <pre class="fb-traceback">{{ build.traceback }}</pre>
+        </section>
     {% endif %}
 {% endblock %}
