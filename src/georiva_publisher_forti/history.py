@@ -36,6 +36,7 @@ looking for a fault that is not there.
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
 from django.utils import timezone
 
@@ -332,6 +333,16 @@ def _stopped_in(row) -> str:
     return next((phase.get("name", "") for phase in row.phases or () if phase.get("status") == progress.FAILED), "")
 
 
+#: Counts that are a number of bytes, read as a size: "1.2 MB fetched" (georiva#838).
+SIZE_COUNTS = {"bytes fetched": "fetched"}
+
+
+def _count(name: str, value: int) -> str:
+    if name in SIZE_COUNTS:
+        return f"{filesizeformat(value)} {SIZE_COUNTS[name]}"
+    return f"{value:,} {name}"
+
+
 def _phase(saved: dict) -> Phase:
     """One phase as the row holds it (core ``build_discipline.progress``), made readable."""
     status = saved.get("status", "")
@@ -347,7 +358,7 @@ def _phase(saved: dict) -> Phase:
         counter = f"{position} / {total}"
     else:
         counter = str(position) if position else ""
-    counts = [f"{value:,} {name}" for name, value in (saved.get("counts") or {}).items()]
+    counts = [_count(name, value) for name, value in (saved.get("counts") or {}).items()]
     counter = " · ".join(part for part in (counter, *counts) if part)
 
     return Phase(

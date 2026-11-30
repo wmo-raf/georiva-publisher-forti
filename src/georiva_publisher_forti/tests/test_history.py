@@ -247,6 +247,13 @@ class PhaseTests(HistoryTestCase):
 
         self.assertEqual(phase.counter, "9 / 9 · 1,320 points")
 
+    def test_the_bytes_a_phase_fetched_read_as_a_size(self):
+        phase = self.phase(
+            status="done", duration=3.0, position=9, total=9, counts={"bytes fetched": 1_250_000, "requests": 412}
+        )
+
+        self.assertEqual(phase.counter, "9 / 9 · 1.2\xa0MB fetched · 412 requests")
+
 
 class LinkTests(HistoryTestCase):
     def test_every_row_links_to_its_build_page(self):
