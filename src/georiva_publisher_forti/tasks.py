@@ -45,7 +45,7 @@ def publish_forti_area(self, publication_id: int, claim: str = "") -> None:
     """
     from .models import FortiPublication, FortiPublicationBuildLog
     from .planner import NothingToPublish
-    from .publisher import publish
+    from .publisher import publish, record_failed
 
     try:
         publication = FortiPublication.objects.select_related(
@@ -62,6 +62,7 @@ def publish_forti_area(self, publication_id: int, claim: str = "") -> None:
 
     publication.refresh_build_lock(f"celery-{self.request.id or 'unknown'}")
 
+    facts = None
     try:
         with build_attempt(FortiPublicationBuildLog, publication) as facts:
             publish(publication, facts)
@@ -73,6 +74,7 @@ def publish_forti_area(self, publication_id: int, claim: str = "") -> None:
     except Exception as exc:
         logger.exception("publish_forti_area: failed for %s", publication.area_key)
         publication.mark_failed(str(exc))
+        record_failed(publication, facts, exc)
 
 
 def dispatch_publish(publication_id: int, claimed_by: str = "signal", force: bool = False) -> bool:
