@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('georiva_publisher_forti', '0009_build_log_running'),
+        ('georiva_publisher_forti', '0010_build_discipline_blocked_backoff'),
     ]
 
     operations = [
