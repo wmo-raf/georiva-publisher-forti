@@ -713,6 +713,32 @@ class FortiPublication(BuildDisciplinedModel):
         type(self).objects.filter(pk=self.pk).update(generation=models.F("generation") + 1)
         self.mark_stale()
 
+    def blocked_reason(self) -> str | None:
+        """Why this cannot publish until somebody changes something, or None.
+
+        Core asks it before every claim and on every sweep while the
+        publication is BLOCKED (ADR 0054). Read from :mod:`~.readiness`, the
+        findings the inspect page renders, so the status and the Readiness
+        section say the same thing: a blank slot, units that cannot convert, a
+        collection that is not a forecast, not public or switched off. Waiting
+        for a run is not a reason — it resolves itself.
+        """
+        from . import readiness
+
+        details = [finding.detail for finding in readiness.blockers(self)]
+        return " ".join(details) or None
+
+    def configuration_saved(self) -> str | None:
+        """An operator saved the publication or its variables: try again now.
+
+        Resets the backoff and lifts a block whose reason has cleared, through
+        core's :meth:`reset_backoff` (ADR 0054 §6) — whoever saved expects the
+        next sweep to try, not one an hour away. Returns what still blocks it,
+        or None, for the page to say.
+        """
+        self.reset_backoff()
+        return self.blocked_reason()
+
     # =========================================================================
     # Queries
     # =========================================================================

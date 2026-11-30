@@ -10,6 +10,9 @@
     every distinction already drawn, so nothing is decided in an `{% if %}` here
     beyond whether a slot has a variable — and that word, too, is the form's.
 
+    Republish is offered only when a publish could run (`now.can_republish`):
+    a blocked publication gets its reason and a link to the fix instead.
+
     The two actions sit at the top of the body rather than in the slim header,
     which is where `template_conventions.md` puts action bars: the header cannot
     carry a POST, and a re-queue is one. Edit and Delete stay in Wagtail's own
@@ -180,14 +183,18 @@
             <a class="button bicolor button--icon" href="{{ mapping_url }}">
                 {% icon name="list-ul" wrapped=1 %}{% trans "Variables" %}
             </a>
-            <form method="post" action="{{ queue_rebuild_url }}">
-                {% csrf_token %}
-                <button type="submit" class="button button-secondary bicolor button--icon">
-                    {% icon name="rotate" wrapped=1 %}{% trans "Republish" %}
-                </button>
-            </form>
+            {% if now.can_republish %}
+                <form method="post" action="{{ queue_rebuild_url }}">
+                    {% csrf_token %}
+                    <button type="submit" class="button button-secondary bicolor button--icon">
+                        {% icon name="rotate" wrapped=1 %}{% trans "Republish" %}
+                    </button>
+                </form>
+            {% endif %}
         {% endif %}
     </div>
+
+    {% include "georiva_publisher_forti/panels/now.html" %}
 
     <section class="fi-section" id="fi-tryit">
         <h2>{% trans "Try it" %}</h2>

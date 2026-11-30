@@ -153,6 +153,7 @@ VERDICTS = {
 #: the subject a reader sees cannot come apart.
 SUBJECTS = {
     "forecast": "Is a forecast collection",
+    "active": "Collection is switched on",
     "visibility": "Collection is public",
     "runs": "Forecast runs received",
     "slots": "Variables set",
@@ -227,17 +228,36 @@ def report(publication) -> Readiness:
     collection = publication.collection
     run = RunIngestion.latest_closed(collection)
     mapped = publication.mapped_variables()
+    above = _above(publication, run, mapped)
+    return Readiness(findings=(*above, _steps(collection, run, mapped, refused=_any_blocked(above))))
+
+
+def blockers(publication) -> tuple[Finding, ...]:
+    """The findings only somebody changing something moves — the ones that block.
+
+    What :meth:`~.models.FortiPublication.blocked_reason` is read from, so the
+    publication's status and the Readiness section cannot disagree about
+    whether it is blocked. Without the step count, which is never
+    :data:`BLOCKED` and is the one finding that reads assets.
+    """
+    run = RunIngestion.latest_closed(publication.collection)
+    above = _above(publication, run, publication.mapped_variables())
+    return tuple(finding for finding in above if finding.state == BLOCKED)
+
+
+def _above(publication, run, mapped) -> tuple[Finding, ...]:
+    """Every finding above the step count, in the order the page shows them."""
+    collection = publication.collection
     blank, foreign = _unresolved_slots(collection, publication, mapped)
     gaps = publication.unresolved_alternatives(mapped)
-
-    above = (
+    return (
         _forecast(collection),
+        _active(collection),
         _visibility(collection),
         _runs(collection, run),
         _slots(collection, mapped, blank, foreign, gaps),
         _units(mapped),
     )
-    return Readiness(findings=(*above, _steps(collection, run, mapped, refused=_any_blocked(above))))
 
 
 def _any_blocked(findings) -> bool:
@@ -274,6 +294,23 @@ def _forecast(collection) -> Finding:
         state=BLOCKED,
         answer="no",
         detail=NOT_A_FORECAST,
+    )
+
+
+def _active(collection) -> Finding:
+    """Whether the collection and its catalog are switched on.
+
+    The planner refuses either switched off (:func:`~.planner.switched_off`),
+    and nothing else on this page would say why.
+    """
+    what = planner.switched_off(collection)
+    if what is None:
+        return Finding(key="active", state=READY, answer="yes")
+    return Finding(
+        key="active",
+        state=BLOCKED,
+        answer="no",
+        detail=planner.SWITCHED_OFF.format(slug=collection.slug, what=what),
     )
 
 
