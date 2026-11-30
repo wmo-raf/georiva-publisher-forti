@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Watch a publish while it runs
+
+Every publish has a build page from the moment it starts (georiva#837, core ADR
+0055), opened from its line in the publish history, from the "Now" line while
+it runs (#56) and from its events on the Timeline. While it runs the page polls
+a small JSON view every few seconds and shows the phase it is in — plan, read,
+transpose, write, markers, config — with its counters: steps read, the points
+the read covers, parameters transposed and objects written. Afterwards it shows
+the outcome, the figures, the warnings and errors logged during the publish and
+a failure's traceback, and links to the run's Timeline. A publish whose worker
+died is shown failed, "worker lost", with the phase it stopped in.
+
+A publish with nothing to publish yet is "waiting for data", not failed.
+
+### Blocked, not failed
+
+A publication that cannot publish until somebody changes something — a blank
+slot, units that cannot convert, a collection that is not a forecast, not
+public or switched off — is BLOCKED (core ADR 0054, #55): the sweep stops
+retrying it and asks again each pass, the inspect page's new "Now" line says
+why and links to the page that fixes it, and saving the publication or its
+variables tries again at once. A failed publish is retried with backoff.
+
+### Failed and blocked publishes are on the Timeline
+
+`PublicationFailed` (on the Failures page) and `PublicationBlocked` (written once,
+when the publication enters BLOCKED) join `PublicationWritten` in the run's chain
+(georiva#845, georiva#847), including a publish task that failed before its
+build started. Every publish event names its attempt and links to its build
+page.
+
+**Migrations 0009–0016** add the attempt's running state, phases, captured
+lines, traceback, claim and Correlation to the build log, core's blocked status
+and backoff to the publication, the two event tables, and the attempt to
+`PublicationWritten`.
+
+**Needs a core with `georiva.core.build_discipline.hooks`, `BuildNoData` and
+the watchable `build_attempt`** (wmo-raf/georiva#837).
+
 ## 0.4.0
 
 ### The run's-start zero comes from the Variable's time statistic

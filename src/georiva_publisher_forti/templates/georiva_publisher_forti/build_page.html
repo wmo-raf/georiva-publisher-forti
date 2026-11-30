@@ -30,7 +30,7 @@
         }
 
         .fb-summary dt {
-            color: var(--w-color-grey-400);
+            color: var(--w-color-text-meta);
         }
 
         .fb-summary dd {
@@ -44,12 +44,12 @@
         }
 
         .fb-figure-label {
-            color: var(--w-color-grey-400);
+            color: var(--w-color-text-meta);
             font-size: 0.85em;
         }
 
         .fb-nothing {
-            color: var(--w-color-grey-400);
+            color: var(--w-color-text-meta);
         }
 
         .fb-phases {
@@ -64,12 +64,12 @@
         }
 
         .fb-phases th {
-            color: var(--w-color-grey-400);
+            color: var(--w-color-text-meta);
             font-weight: normal;
         }
 
         .fb-phase-label {
-            color: var(--w-color-grey-400);
+            color: var(--w-color-text-meta);
         }
 
         .fb-error {
@@ -208,7 +208,7 @@
                 {% for phase in build.phases %}
                     <tr>
                         <td>{{ phase.name }}</td>
-                        <td><span class="w-status {{ phase.status_class }}">{{ phase.status_label }}</span></td>
+                        <td>{% status label=phase.status_label classname=phase.status_class %}</td>
                         <td>{{ phase.duration }}</td>
                         <td>{{ phase.counter }} <span class="fb-phase-label">{{ phase.label }}</span></td>
                     </tr>

@@ -8,8 +8,10 @@ not in one the test happened to be standing in.
 
 from unittest.mock import patch
 
+from django.test import override_settings
 from django.urls import reverse
 
+from georiva.events.tasks import context_to_headers
 from georiva_publisher_forti import publisher, tasks
 from georiva_publisher_forti.models import ACTOR, FortiPublication, PublicationFailed, PublicationWritten
 
@@ -96,6 +98,45 @@ class RecordedTests(FailedPublishTestCase):
 
         failed = PublicationFailed.objects.get()
         self.assertIsNone(failed.subject_url())
+
+
+@override_settings(GEORIVA_TASK_CONTEXT_MODE="strict")
+class FailedBeforeItStartedTests(FailedPublishTestCase):
+    """A publish task that raised before its build started: core's task base
+    released the claim and logged the attempt, and the failure is still on the
+    run's Timeline (georiva#845)."""
+
+    def fail_before_starting(self, with_headers=True):
+        capture = self.dispatching()
+        closed = self.reopen_and_close()
+        [(args, context)] = capture.dispatched
+        headers = context_to_headers(context) if with_headers else {}
+        with patch.object(tasks, "stand_down", side_effect=RuntimeError("the database went away")):
+            tasks.publish_forti_area.apply(args=args, headers=headers)
+        return closed
+
+    def test_it_writes_a_failed_event_in_the_run_s_chain_naming_the_attempt(self):
+        closed = self.fail_before_starting()
+
+        self.assertEqual(self.reread().status, FortiPublication.Status.FAILED)
+        failed = PublicationFailed.objects.get()
+        self.assertEqual(failed.correlation_id, closed.correlation_id)
+        self.assertIn("the database went away", failed.error)
+        self.assertEqual(failed.build_attempt_id, self.attempt().pk)
+
+    def test_its_attempt_carries_the_correlation_of_the_run_s_chain(self):
+        closed = self.fail_before_starting()
+
+        self.assertEqual(self.attempt().correlation_id, closed.correlation_id)
+
+    def test_a_task_refused_for_want_of_context_still_writes_a_failed_event(self):
+        self.fail_before_starting(with_headers=False)
+
+        failed = PublicationFailed.objects.get()
+        self.assertIn("MissingTaskContext", failed.error)
+        self.assertEqual(failed.organisation_id, self.organisation.pk)
+        self.assertEqual(failed.build_attempt_id, self.attempt().pk)
+        self.assertIsNone(self.attempt().correlation_id)
 
 
 class SeenTests(FailedPublishTestCase):

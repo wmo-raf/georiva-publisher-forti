@@ -101,9 +101,8 @@ from georiva.organisations.scoping import OrgScopedViewSetMixin
 
 from . import forms, history, now, readiness, verification
 from .area import AreaPanel, recent_item_extents
+from .links import SNIPPET, inspect_url
 from .models import FortiPublication, FortiPublicationBuildLog
-
-SNIPPET = "wagtailsnippets_georiva_publisher_forti_fortipublication"
 
 logger = logging.getLogger(__name__)
 
@@ -353,9 +352,8 @@ class FortiPublicationEditView(ForecastCollectionsOnlyMixin, EditView):
     def save_instance(self):
         """A saved publication is retried now, not after its backoff (ADR 0054 §6)."""
         instance = super().save_instance()
-        reason = instance.configuration_saved()
-        if reason:
-            messages.warning(self.request, blocked_message(instance, reason))
+        # Wagtail says it was saved; this says only what still blocks it.
+        say_what_happens_next(self.request, instance)
         return instance
 
 
@@ -525,11 +523,6 @@ def verification_panel(request):
     return render(request, "georiva_publisher_forti/verification_panel.html", context)
 
 
-def inspect_url(publication) -> str:
-    """Where every save of a publication returns to — see the module docstring."""
-    return reverse(f"{SNIPPET}:inspect", args=[publication.pk])
-
-
 def _scoped_publication(request, publication_pk):
     """This organisation's publication or a 404, with the two joins every
     hand-written page reads on the way to a breadcrumb."""
@@ -544,17 +537,18 @@ def blocked_message(publication, reason: str) -> str:
     return _("%(slug)s cannot be published yet: %(reason)s") % {"slug": publication.slug, "reason": reason}
 
 
-def say_what_happens_next(request, publication, saved: str) -> None:
+def say_what_happens_next(request, publication, saved: str = "") -> None:
     """After a configuration save: published within minutes, or why not.
 
     The save itself resets the backoff and lifts a cleared block
     (:meth:`~.models.FortiPublication.configuration_saved`), so "within a few
-    minutes" is true — the next sweep tries.
+    minutes" is true — the next sweep tries. ``saved`` is what was saved, said
+    first; without it, a save that still publishes says nothing.
     """
     reason = publication.configuration_saved()
     if reason:
-        messages.warning(request, f"{saved} {blocked_message(publication, reason)}")
-    else:
+        messages.warning(request, f"{saved} {blocked_message(publication, reason)}".strip())
+    elif saved:
         messages.success(request, f"{saved} {_('It will be published within a few minutes.')}")
 
 

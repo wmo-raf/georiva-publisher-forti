@@ -39,6 +39,10 @@ from datetime import datetime, timedelta
 from django.urls import reverse
 from django.utils import timezone
 
+from georiva.core.build_discipline import progress
+
+from . import links
+
 #: A ceiling, not an editorial decision. What bounds this page in normal
 #: operation is retention: rows older than thirty days are deleted by the daily
 #: pass, and thirty days of the busiest plausible cadence — four runs a day and
@@ -70,6 +74,10 @@ BLOCKED = "blocked"
 #: ``failed`` because what an operator does next differs — there is no error to
 #: read, only a worker to look at.
 WORKER_LOST = "worker_lost"
+#: Nothing to publish yet (core ``BuildNoData``): not a failure — nobody has
+#: anything to fix, and a run closing marks the publication stale. Said as the
+#: "Now" line says the NO_DATA status.
+NO_DATA = "no_data"
 
 #: What each badge says out loud. "Nothing to do" rather than "unchanged"
 #: because the row is an *attempt*, and what an operator wants to know is what
@@ -82,6 +90,7 @@ BADGE_LABELS = {
     RUNNING: "running",
     BLOCKED: "blocked",
     WORKER_LOST: "worker lost",
+    NO_DATA: "waiting for data",
 }
 
 #: The colour each badge is emphasised in, in Wagtail's own utility classes and
@@ -93,7 +102,7 @@ BADGE_LABELS = {
 BADGE_CLASSES = {
     PUBLISHED: "w-text-positive-100",
     PRUNED: "w-text-positive-100",
-    UNCHANGED: "w-text-grey-400",
+    UNCHANGED: "w-text-text-meta",
     FAILED: "w-text-critical-200",
     RUNNING: "w-text-info-100",
     BLOCKED: "w-text-critical-200",
@@ -111,6 +120,9 @@ NO_MESSAGE = "Failed without a message. Ask your administrator to check the logs
 WORKER_LOST_MESSAGE = (
     "The worker running this stopped before it finished — it was restarted or killed. The next sweep tries again."
 )
+
+#: What a row's error is called where it is not what broke.
+ERROR_LABELS = {BLOCKED: "Why it is blocked", NO_DATA: "Why it is waiting"}
 
 PUBLISH_LABEL = "Publish"
 RETENTION_LABEL = "Clean-up"
@@ -171,7 +183,7 @@ class Entry:
     @property
     def error_label(self) -> str:
         """What the error is called: a blocked attempt's is why, not what broke."""
-        return "Why it is blocked" if self.badge == BLOCKED else "Error"
+        return ERROR_LABELS.get(self.badge, "Error")
 
 
 @dataclass(frozen=True)
@@ -190,17 +202,21 @@ class History:
 
 #: What a phase's status says, and the colour it is emphasised in — the same
 #: utility classes the badges use, for the same reason.
+#: Core's phase statuses (``build_discipline.progress``); a phase not reached
+#: is in the table's muted text.
 PHASE_LABELS = {
-    "pending": "not reached",
-    "running": "running",
-    "done": "done",
-    "failed": "failed",
+    progress.PENDING: "not reached",
+    progress.RUNNING: "running",
+    progress.DONE: "done",
+    progress.FAILED: "failed",
+    progress.BLOCKED: "blocked",
 }
 PHASE_CLASSES = {
-    "pending": "w-text-grey-400",
-    "running": "w-text-info-100",
-    "done": "w-text-positive-100",
-    "failed": "w-text-critical-200",
+    progress.PENDING: "w-text-text-meta",
+    progress.RUNNING: "w-text-info-100",
+    progress.DONE: "w-text-positive-100",
+    progress.FAILED: "w-text-critical-200",
+    progress.BLOCKED: "w-text-warning-100",
 }
 
 
@@ -306,18 +322,14 @@ def build(row) -> Build:
         dropped_note=_dropped_note(row.log_lines_dropped),
         traceback=row.traceback,
         phases=tuple(_phase(phase) for phase in row.phases or ()),
-        progress_url=progress_url(row) if line.badge == RUNNING else "",
+        progress_url=links.progress_url(row) if line.badge == RUNNING else "",
         stopped_in=_stopped_in(row) if line.badge == WORKER_LOST else "",
     )
 
 
 def _stopped_in(row) -> str:
     """The phase recovery failed when it completed the row: the one it was in."""
-    return next((phase.get("name", "") for phase in row.phases or () if phase.get("status") == "failed"), "")
-
-
-def progress_url(row) -> str:
-    return reverse("forti_publication_build_progress", args=[row.publication_id, row.pk])
+    return next((phase.get("name", "") for phase in row.phases or () if phase.get("status") == progress.FAILED), "")
 
 
 def _phase(saved: dict) -> Phase:
@@ -325,8 +337,8 @@ def _phase(saved: dict) -> Phase:
     status = saved.get("status", "")
     if saved.get("duration") is not None:
         took = _duration(timedelta(seconds=saved["duration"]))
-    elif status == "running" and saved.get("started_at"):
-        took = f"{_duration(timezone.now() - datetime.fromisoformat(saved['started_at']))} so far"
+    elif status == progress.RUNNING and saved.get("started_at"):
+        took = _so_far(datetime.fromisoformat(saved["started_at"]))
     else:
         took = ""
 
@@ -335,12 +347,14 @@ def _phase(saved: dict) -> Phase:
         counter = f"{position} / {total}"
     else:
         counter = str(position) if position else ""
+    counts = [f"{value:,} {name}" for name, value in (saved.get("counts") or {}).items()]
+    counter = " · ".join(part for part in (counter, *counts) if part)
 
     return Phase(
         name=saved.get("name", ""),
         status=status,
         duration=took,
-        counter=counter if status != "pending" else "",
+        counter=counter if status != progress.PENDING else "",
         label=saved.get("label", ""),
     )
 
@@ -389,19 +403,20 @@ def entry(row) -> Entry:
         duration=_took(row),
         figures=_figures(row),
         error=_error(row),
-        url=build_url(row),
+        url=links.build_url(row),
     )
-
-
-def build_url(row) -> str:
-    return reverse("forti_publication_build", args=[row.publication_id, row.pk])
 
 
 def _took(row) -> str:
     """How long it took, or — while it runs — how long it has been going."""
     if row.duration is None:
-        return f"{_duration(timezone.now() - row.started_at)} so far"
+        return _so_far(row.started_at)
     return _duration(row.duration)
+
+
+def _so_far(started_at: datetime) -> str:
+    """How long something still going has been going."""
+    return f"{_duration(timezone.now() - started_at)} so far"
 
 
 def _error(row) -> str:
@@ -414,7 +429,7 @@ def _error(row) -> str:
 
 
 def _badge(row, is_retention: bool) -> str:
-    """Seven states out of three columns, decided here and not in the template.
+    """Eight states out of three columns, decided here and not in the template.
 
     ``running`` is read first: a row that has started and not finished holds no
     figures, and every later test would mistake it for an outcome. ``worker
@@ -440,6 +455,8 @@ def _badge(row, is_retention: bool) -> str:
         return RUNNING
     if row.outcome == row.Outcome.BLOCKED:
         return BLOCKED
+    if row.outcome == row.Outcome.NO_DATA:
+        return NO_DATA
     if row.worker_lost:
         return WORKER_LOST
     if row.outcome == row.Outcome.FAILURE:

@@ -69,11 +69,12 @@ this module does not say it a second time in different words.
 
 from dataclasses import dataclass
 
+from georiva.core.build_discipline import hooks
 from georiva.ingestion.models import RunIngestion
 
 from . import parameters as params
 from . import planner, units
-from .models import NOT_A_FORECAST
+from .models import NOT_A_FORECAST, FortiPublication
 from .prose import listed, stamp
 from .windows import publishable
 
@@ -235,7 +236,7 @@ def report(publication) -> Readiness:
 def blockers(publication) -> tuple[Finding, ...]:
     """The findings only somebody changing something moves — the ones that block.
 
-    What :meth:`~.models.FortiPublication.blocked_reason` is read from, so the
+    What :func:`blocked_reason` is read from, so the
     publication's status and the Readiness section cannot disagree about
     whether it is blocked. Without the step count, which is never
     :data:`BLOCKED` and is the one finding that reads assets.
@@ -243,6 +244,21 @@ def blockers(publication) -> tuple[Finding, ...]:
     run = RunIngestion.latest_closed(publication.collection)
     above = _above(publication, run, publication.mapped_variables())
     return tuple(finding for finding in above if finding.state == BLOCKED)
+
+
+@hooks.blocked_reason_for(FortiPublication)
+def blocked_reason(publication) -> str | None:
+    """Why this cannot publish until somebody changes something, or None.
+
+    Registered with core, which asks it — as ``publication.blocked_reason()`` —
+    before every claim and on every sweep while the publication is BLOCKED (ADR
+    0054). Read from :func:`blockers`, the findings the inspect page renders, so
+    the status and the Readiness section say the same thing: a blank slot,
+    units that cannot convert, a collection that is not a forecast, not public
+    or switched off. Waiting for a run is not a reason — it resolves itself.
+    """
+    details = [finding.detail for finding in blockers(publication)]
+    return " ".join(details) or None
 
 
 def _above(publication, run, mapped) -> tuple[Finding, ...]:

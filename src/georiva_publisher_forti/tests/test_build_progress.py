@@ -56,6 +56,22 @@ class PublishPhaseTests(BuildPageTestCase):
         self.assertEqual(phases["transpose"]["total"], attempt.parameter_count)
         self.assertEqual(phases["write"]["position"], attempt.objects_written)
 
+    def test_the_read_counts_the_points_it_covers(self):
+        self.publish_from_a_close()
+
+        read = self.phases()["read"]
+        self.assertEqual(read["counts"], {"points": FortiPublicationBuildLog.objects.get().point_count})
+
+    def test_the_write_counts_each_object_against_how_many_there_are(self):
+        """Advanced per object, so a slow bucket shows which object it is on."""
+        self.publish_from_a_close()
+
+        write = self.phases()["write"]
+        attempt = FortiPublicationBuildLog.objects.get()
+        self.assertEqual(write["total"], attempt.objects_written)
+        self.assertEqual(write["position"], attempt.objects_written)
+        self.assertEqual(write["label"], "meta.json")
+
     def test_a_failure_part_way_marks_the_phase_it_failed_in_and_keeps_the_earlier_ones_done(self):
         capture = self.dispatching()
         self.reopen_and_close()

@@ -32,6 +32,7 @@ dropped rather than shown empty.
 the same hour the map under it shows. ``window=`` picks another the model has.
 """
 
+import contextvars
 import hashlib
 import time as clock
 from concurrent.futures import ThreadPoolExecutor
@@ -180,8 +181,13 @@ def build(publication, towns) -> dict:
     """
     area = publication.area_key
     workers = read("GEORIVA_FORTI_PLACES_CONCURRENCY", DEFAULT_CONCURRENCY)
+    # Each thread starts with an empty context; asking in a copy of ours keeps
+    # the chain's cid on their log lines (and a build's capture of their
+    # warnings, core ADR 0055 §5). One copy per town: a context runs in one
+    # thread at a time.
+    context = contextvars.copy_context()
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        answers = list(pool.map(lambda town: _ask(area, town), towns))
+        answers = list(pool.map(lambda town: context.copy().run(_ask, area, town), towns))
 
     kept = [(town, props) for town, props in zip(towns, answers, strict=True) if props is not None]
     stamps = {props["meta"].get("updated_at") for _, props in kept}

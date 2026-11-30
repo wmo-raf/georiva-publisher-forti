@@ -1,39 +1,15 @@
-{% load i18n %}
+{% load i18n wagtailadmin_tags %}
 {% comment %}
     What this publication is doing right now, and what it serves.
 
     Every word is decided in `now.py` from the row's status and claim; this only
     prints it. While a publish runs, the sentence opens its build page
-    (`now.build_url`, forti#56).
+    (`now.build_url`, forti#56). Its styles are the inspect page's
+    (`inspect.html`'s `extra_css`).
 {% endcomment %}
-<style>
-    .fn-now {
-        margin: 0 0 1.6em;
-        max-width: 60em;
-    }
-
-    .fn-line {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 0.4em 0.7em;
-        margin: 0 0 0.4em;
-    }
-
-    .fn-sentence {
-        font-weight: 600;
-        word-break: break-word;
-    }
-
-    .fn-serving {
-        margin: 0;
-        color: var(--w-color-text-meta);
-    }
-</style>
-
 <div class="fn-now" id="fi-now">
     <p class="fn-line">
-        <span class="w-status {{ now.state_class }}">{{ now.label }}</span>
+        {% status label=now.label classname=now.state_class %}
         {% if now.build_url %}
             <a class="fn-sentence" href="{{ now.build_url }}">{{ now.sentence }}</a>
         {% else %}

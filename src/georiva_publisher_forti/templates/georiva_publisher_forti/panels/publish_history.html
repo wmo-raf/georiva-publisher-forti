@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n wagtailadmin_tags %}
 {% comment %}
     One publication's attempts, in the order an operator asks about them.
 
@@ -120,7 +120,7 @@
                     </td>
                     <td class="fh-kind">{{ entry.kind_label }}</td>
                     <td>
-                        <span class="w-status {{ entry.badge_class }}">{{ entry.badge_label }}</span>
+                        {% status label=entry.badge_label classname=entry.badge_class %}
                     </td>
                     <td>
                         {% if entry.figures %}

@@ -19,7 +19,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.formats import date_format
 
-from . import history
+from . import links
 from .prose import stamp
 
 DISABLED = "disabled"
@@ -97,7 +97,7 @@ class Now:
     @property
     def build_url(self) -> str:
         """The running attempt's build page, or nothing when none runs."""
-        return history.build_url(self.attempt) if self.attempt else ""
+        return links.build_url(self.attempt) if self.attempt else ""
 
     @property
     def label(self) -> str:
@@ -188,7 +188,7 @@ def _building(publication, serving: str) -> Now:
             can_republish=publication.blocked_reason() is None,
         )
     if publication.is_started_claim(claim):
-        attempt = publication.build_logs.filter(outcome=publication.build_logs.model.Outcome.RUNNING).first()
+        attempt = publication.running_attempt()
         since = attempt.started_at if attempt else publication.locked_at
         return Now(RUNNING, f"Publishing since {_when(since)}.", serving, since=since, claim=claim, attempt=attempt)
     return Now(
