@@ -126,6 +126,19 @@ class RunClosedPublishTests(ChainTestCase):
         self.assertGreater(written.objects_written, 0)
         self.assertEqual(written.versions_pruned, 0)
 
+    def test_the_event_links_to_its_attempt_s_build_page(self):
+        """Story 18: from the publish on the Timeline into the build that wrote it."""
+        capture = self.dispatching()
+        self.reopen_and_close()
+        capture.run_all()
+
+        written = PublicationWritten.objects.get()
+        attempt = self.reread().build_logs.get(kind="build")
+        self.assertEqual(written.build_attempt_id, attempt.pk)
+        self.assertEqual(
+            written.subject_url(), reverse("forti_publication_build", args=[self.publication.pk, attempt.pk])
+        )
+
     def test_a_reopened_run_records_no_publication(self):
         """A reopen only marks stale: more of the run is still arriving."""
         capture = self.dispatching()

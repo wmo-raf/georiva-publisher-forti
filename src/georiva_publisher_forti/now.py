@@ -19,7 +19,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.formats import date_format
 
-from . import history
+from . import links
 from .prose import stamp
 
 DISABLED = "disabled"
@@ -97,7 +97,7 @@ class Now:
     @property
     def build_url(self) -> str:
         """The running attempt's build page, or nothing when none runs."""
-        return history.build_url(self.attempt) if self.attempt else ""
+        return links.build_url(self.attempt) if self.attempt else ""
 
     @property
     def label(self) -> str:

@@ -101,9 +101,8 @@ from georiva.organisations.scoping import OrgScopedViewSetMixin
 
 from . import forms, history, now, readiness, verification
 from .area import AreaPanel, recent_item_extents
+from .links import SNIPPET, inspect_url
 from .models import FortiPublication, FortiPublicationBuildLog
-
-SNIPPET = "wagtailsnippets_georiva_publisher_forti_fortipublication"
 
 logger = logging.getLogger(__name__)
 
@@ -523,11 +522,6 @@ def verification_panel(request):
         "report": verification.report(),
     }
     return render(request, "georiva_publisher_forti/verification_panel.html", context)
-
-
-def inspect_url(publication) -> str:
-    """Where every save of a publication returns to — see the module docstring."""
-    return reverse(f"{SNIPPET}:inspect", args=[publication.pk])
 
 
 def _scoped_publication(request, publication_pk):

@@ -35,8 +35,8 @@ from georiva.core.build_discipline import BuildAttemptLog, BuildDisciplinedModel
 from georiva.core.models import Collection, visible_visibilities
 from georiva.events.models import DomainEvent, FailureGroup, OutcomeClass
 
+from . import links, units
 from . import parameters as params
-from . import units
 from .mapping import auto_match
 
 #: How many generations fit beneath one run revision — the place value the
@@ -713,38 +713,14 @@ class FortiPublication(BuildDisciplinedModel):
         type(self).objects.filter(pk=self.pk).update(generation=models.F("generation") + 1)
         self.mark_stale()
 
-    def blocked_reason(self) -> str | None:
-        """Why this cannot publish until somebody changes something, or None.
-
-        Core asks it before every claim and on every sweep while the
-        publication is BLOCKED (ADR 0054). Read from :mod:`~.readiness`, the
-        findings the inspect page renders, so the status and the Readiness
-        section say the same thing: a blank slot, units that cannot convert, a
-        collection that is not a forecast, not public or switched off. Waiting
-        for a run is not a reason — it resolves itself.
-        """
-        from . import readiness
-
-        details = [finding.detail for finding in readiness.blockers(self)]
-        return " ".join(details) or None
-
-    def on_blocked(self, reason: str, attempt=None) -> None:
-        """Core says this has just entered BLOCKED: put it on the run's Timeline (georiva#847).
-
-        Called on the change only, so a sweep finding it still blocked writes
-        nothing. ``attempt`` is the build that met the refusal, when one did.
-        """
-        from .publisher import record_blocked
-
-        record_blocked(self, reason, attempt)
-
     def configuration_saved(self) -> str | None:
         """An operator saved the publication or its variables: try again now.
 
         Resets the backoff and lifts a block whose reason has cleared, through
         core's :meth:`reset_backoff` (ADR 0054 §6) — whoever saved expects the
         next sweep to try, not one an hour away. Returns what still blocks it,
-        or None, for the page to say.
+        or None, for the page to say. The reason is
+        :func:`~.readiness.blocked_reason`, registered with core.
         """
         self.reset_backoff()
         return self.blocked_reason()
@@ -959,34 +935,65 @@ class FortiPublicationBuildLog(BuildAttemptLog):
 ACTOR = "system:georiva_publisher_forti"
 
 
-class PublicationWritten(DomainEvent):
+class PublishEvent(DomainEvent):
+    """What every publish event names: the publication and the attempt (georiva#837).
+
+    Every identifying fact is a snapshot. The publication row is overwritten by
+    the next publish, and build logs are pruned on their own retention, and the
+    event has to stay true after both — so the links are conveniences that last
+    as long as their rows, and the columns beside them are the record.
+
+    The attempt is a plain id, not a foreign key: an append-only table cannot
+    have its link nulled by a delete it never whitelisted.
+    """
+
+    publication = models.ForeignKey(
+        FortiPublication, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    build_attempt_id = models.BigIntegerField(
+        null=True, blank=True, help_text="The FortiPublicationBuildLog row of the attempt."
+    )
+
+    publication_slug = models.CharField(max_length=50)
+    area_key = models.CharField(max_length=255)
+    collection_slug = models.CharField(max_length=255)
+    catalog_slug = models.CharField(max_length=255)
+
+    class Meta(DomainEvent.Meta):
+        abstract = True
+
+    def subject_url(self):
+        """The attempt's build page, while the attempt is kept."""
+        if self.publication_id is None or self.build_attempt_id is None:
+            return None
+        attempt = FortiPublicationBuildLog.objects.filter(
+            pk=self.build_attempt_id, publication_id=self.publication_id
+        ).first()
+        return links.build_url(attempt) if attempt is not None else None
+
+    def extra_links(self):
+        if self.publication_id is None:
+            return []
+        return [("Publication", links.inspect_url(self.publication))]
+
+
+class PublicationWritten(PublishEvent):
     """A version was published and its markers written (ADR 0030 in core).
 
     The recorded answer to "which run, at which revision, is the app showing".
     Recorded with ``mark_ready``, after the markers, so a version that exists
     only as staged bytes is never claimed here; a publish that found nothing new
-    to write records nothing.
-
-    Every identifying fact is a snapshot. The publication row is overwritten by
-    the next publish and the run row by the next reopen, and this has to stay
-    true after both — so the links are ``SET_NULL`` conveniences and the columns
-    beside them are the record.
+    to write records nothing. Links to the build page of the attempt that wrote
+    it (story 18 of georiva#837).
     """
 
     label = "Forti publication written"
 
-    publication = models.ForeignKey(
-        FortiPublication, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
-    )
     run = models.ForeignKey(
         "georivaingestion.RunIngestion", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
 
-    publication_slug = models.CharField(max_length=50)
-    area_key = models.CharField(max_length=255)
     root = models.CharField(max_length=100, help_text="The sink root every area is published under.")
-    collection_slug = models.CharField(max_length=255)
-    catalog_slug = models.CharField(max_length=255)
     reference_time = models.DateTimeField()
     revision = models.PositiveIntegerField()
     version = models.BigIntegerField(help_text="The integer latest/<area key> was set to.")
@@ -1006,39 +1013,16 @@ class PublicationWritten(DomainEvent):
             f"{self.reference_time:%Y-%m-%d %H:%M}Z run at revision {self.revision}"
         )
 
-    def subject_url(self):
-        if self.publication_id is None:
-            return None
-        from .wagtail_hooks import inspect_url
 
-        return inspect_url(self.publication)
-
-
-class PublishAttemptEvent(DomainEvent):
+class PublishAttemptEvent(PublishEvent):
     """A publish attempt that ended without a publication, and why (georiva#837).
 
-    The base of every attempt-outcome event but ``PublicationWritten``: a
-    concrete type names its ``label`` and ``outcome_class`` and nothing else. It
-    links to the attempt's build page, where the phases, what the build logged
-    and its traceback are; the build page links back to this chain's Timeline.
-
-    The attempt is a plain id, not a foreign key: build logs are pruned on their
-    own retention, and an append-only table cannot have its link nulled by a
-    delete it never whitelisted. The snapshot columns are the record; the links
-    are conveniences that last as long as their rows.
+    A concrete type names its ``label`` and ``outcome_class`` and nothing else.
+    It links to the attempt's build page, where the phases, what the build
+    logged and its traceback are; the build page links back to this chain's
+    Timeline.
     """
 
-    publication = models.ForeignKey(
-        FortiPublication, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
-    )
-    build_attempt_id = models.BigIntegerField(
-        null=True, blank=True, help_text="The FortiPublicationBuildLog row of the attempt."
-    )
-
-    publication_slug = models.CharField(max_length=50)
-    area_key = models.CharField(max_length=255)
-    collection_slug = models.CharField(max_length=255)
-    catalog_slug = models.CharField(max_length=255)
     error = models.TextField(blank=True)
 
     class Meta(DomainEvent.Meta):
@@ -1047,34 +1031,11 @@ class PublishAttemptEvent(DomainEvent):
     def summary(self):
         return f"{self.label} for {self.area_key}: {self.error}" if self.error else f"{self.label} for {self.area_key}"
 
-    def subject_url(self):
-        """The attempt's build page, while the attempt is kept."""
-        if self.publication_id is None or self.build_attempt_id is None:
-            return None
-        if not FortiPublicationBuildLog.objects.filter(
-            pk=self.build_attempt_id, publication_id=self.publication_id
-        ).exists():
-            return None
-        from django.urls import reverse
-
-        return reverse("forti_publication_build", args=[self.publication_id, self.build_attempt_id])
-
-    def extra_links(self):
-        if self.publication_id is None:
-            return []
-        from .wagtail_hooks import inspect_url
-
-        return [("Publication", inspect_url(self.publication))]
-
     def failure_group_key(self):
         return f"forti-publication:{self.publication_id}"
 
     def failure_group(self):
-        url = None
-        if self.publication_id is not None:
-            from .wagtail_hooks import inspect_url
-
-            url = inspect_url(self.publication)
+        url = links.inspect_url(self.publication) if self.publication_id is not None else None
         return FailureGroup(key=self.failure_group_key(), label=self.publication_slug, url=url)
 
 
@@ -1097,7 +1058,7 @@ class PublicationFailed(PublishAttemptEvent):
 class PublicationBlocked(PublishAttemptEvent):
     """The publication entered BLOCKED: it cannot publish until somebody changes something.
 
-    Written on the change into BLOCKED only (core's ``on_blocked``), never by a
+    Written on the change into BLOCKED only (core's ``build_blocked``), never by a
     sweep that finds it still blocked; leaving and entering again writes a new
     one (georiva#847). Filed in the chain of the run it would have published.
     ``error`` is the reason. It names an attempt — and links to its build page —

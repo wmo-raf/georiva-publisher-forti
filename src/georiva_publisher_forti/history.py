@@ -39,6 +39,8 @@ from datetime import datetime, timedelta
 from django.urls import reverse
 from django.utils import timezone
 
+from . import links
+
 #: A ceiling, not an editorial decision. What bounds this page in normal
 #: operation is retention: rows older than thirty days are deleted by the daily
 #: pass, and thirty days of the busiest plausible cadence — four runs a day and
@@ -306,7 +308,7 @@ def build(row) -> Build:
         dropped_note=_dropped_note(row.log_lines_dropped),
         traceback=row.traceback,
         phases=tuple(_phase(phase) for phase in row.phases or ()),
-        progress_url=progress_url(row) if line.badge == RUNNING else "",
+        progress_url=links.progress_url(row) if line.badge == RUNNING else "",
         stopped_in=_stopped_in(row) if line.badge == WORKER_LOST else "",
     )
 
@@ -314,10 +316,6 @@ def build(row) -> Build:
 def _stopped_in(row) -> str:
     """The phase recovery failed when it completed the row: the one it was in."""
     return next((phase.get("name", "") for phase in row.phases or () if phase.get("status") == "failed"), "")
-
-
-def progress_url(row) -> str:
-    return reverse("forti_publication_build_progress", args=[row.publication_id, row.pk])
 
 
 def _phase(saved: dict) -> Phase:
@@ -389,12 +387,8 @@ def entry(row) -> Entry:
         duration=_took(row),
         figures=_figures(row),
         error=_error(row),
-        url=build_url(row),
+        url=links.build_url(row),
     )
-
-
-def build_url(row) -> str:
-    return reverse("forti_publication_build", args=[row.publication_id, row.pk])
 
 
 def _took(row) -> str:

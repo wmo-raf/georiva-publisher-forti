@@ -50,7 +50,6 @@ def publish_forti_area(self, publication_id: int, claim: str = "") -> None:
     replacement.
     """
     from .models import FortiPublication, FortiPublicationBuildLog
-    from .planner import NothingToPublish
     from .publisher import publish, record_failed
 
     try:
@@ -66,26 +65,20 @@ def publish_forti_area(self, publication_id: int, claim: str = "") -> None:
     if stand_down(publication, claim):
         return
 
-    publication.refresh_build_lock(f"celery-{self.request.id or 'unknown'}")
+    publication.refresh_build_lock(f"{FortiPublication.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}")
 
+    # Neither ``NothingToPublish`` nor ``ConfigurationRefused`` reaches the arm
+    # below: ``build_attempt`` ends the first NO_DATA (nobody has to change
+    # anything — a run closing marks it stale) and the second BLOCKED, and
+    # swallows both (ADR 0054).
     facts = None
     try:
         with build_attempt(FortiPublicationBuildLog, publication) as facts:
             publish(publication, facts)
-    except NothingToPublish as exc:
-        # Retrying cannot help until more data arrives, and the sweep would
-        # otherwise re-dispatch this every five minutes forever. NO_DATA, not
-        # BLOCKED: nobody has to change anything — a run closing marks it
-        # stale. The attempt is logged a failure carrying the reason, which
-        # the inspect page's "Now" line shows. A refusal of the configuration
-        # (``ConfigurationRefused``) never reaches here: ``build_attempt``
-        # parks it BLOCKED and swallows it.
-        logger.info("publish_forti_area: %s — %s", publication.area_key, exc)
-        publication.mark_no_data()
     except Exception as exc:
         logger.exception("publish_forti_area: failed for %s", publication.area_key)
         publication.mark_failed(str(exc))
-        record_failed(publication, facts, exc)
+        record_failed(publication, str(exc), facts.attempt_pk if facts is not None else None)
 
 
 def dispatch_publish(publication_id: int, claimed_by: str = "signal", force: bool = False) -> bool:

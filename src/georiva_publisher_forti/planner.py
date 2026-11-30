@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from georiva.core import values
-from georiva.core.build_discipline import BuildBlocked
+from georiva.core.build_discipline import BuildBlocked, BuildNoData
 from georiva.core.models import Asset, Item
 from georiva.ingestion.models import RunIngestion
 
@@ -63,7 +63,7 @@ SWITCHED_OFF = (
 )
 
 
-class NothingToPublish(Exception):
+class NothingToPublish(BuildNoData):
     """The run cannot be published, and no amount of retrying changes that.
 
     Distinct from a failure: the publication is parked as NO_DATA rather than

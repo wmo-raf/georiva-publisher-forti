@@ -11,7 +11,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from georiva.core.build_discipline import BuildFacts
-from georiva_publisher_forti import history, publisher
+from georiva_publisher_forti import history, links, publisher
 from georiva_publisher_forti.models import FortiPublication, FortiPublicationBuildLog
 
 from .test_build_page import BuildPageTestCase
@@ -92,4 +92,4 @@ class WorkerLostPageTests(WorkerLostTestCase):
         self.assertContains(response, ">worker lost</span>")
         self.assertContains(response, "Stopped in")
         self.assertContains(response, "<dd data-fb-stopped-in>read</dd>", html=False)
-        self.assertNotContains(response, history.progress_url(attempt))
+        self.assertNotContains(response, links.progress_url(attempt))
