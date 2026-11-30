@@ -20,6 +20,7 @@ import numpy as np
 from django.db import transaction
 
 from georiva.core import values
+from georiva.core.build_discipline import BuildFacts
 from georiva.events.context import ensure_context
 from georiva.events.recording import record
 
@@ -53,15 +54,25 @@ class GridMoved(Exception):
     """
 
 
-def publish(publication, facts: dict | None = None) -> dict:
+#: What a publish goes through, in order — the phases an operator watches it in
+#: (core ADR 0055 §2). A publish that finds itself up to date stops after the
+#: first and leaves the rest pending.
+PHASES = ("plan", "read", "transpose", "write", "markers", "config")
+
+
+def publish(publication, facts: BuildFacts | None = None) -> dict:
     """Publish one publication's latest closed run. Returns what it did.
 
-    ``facts`` is the ``build_attempt`` dict, filled in as we go so an attempt that
-    dies half-way still reports what it had established.
+    ``facts`` is what ``build_attempt`` yields, filled in as we go so an attempt
+    that dies half-way still reports what it had established, and moved through
+    :data:`PHASES` so a publish can be watched while it runs. Called without
+    one, the phases are tracked and recorded nowhere.
     """
-    facts = facts if facts is not None else {}
+    facts = facts if facts is not None else BuildFacts()
     started = time.monotonic()
 
+    facts.expect(*PHASES)
+    facts.phase("plan")
     publish_plan = plan(publication)
     facts["version"] = publish_plan.version
     facts["step_count"] = publish_plan.step_count
@@ -76,15 +87,23 @@ def publish(publication, facts: dict | None = None) -> dict:
         )
         return {"skipped": True, "version": publish_plan.version}
 
-    grid, cubes = _read(publication, publish_plan)
+    facts.phase("read", total=sum(len(assets) for assets in publish_plan.assets.values()))
+    grid, cubes = _read(publication, publish_plan, facts)
     facts["point_count"] = grid.point_count
 
-    all_series = _derive(publish_plan, grid, cubes)
+    facts.phase("transpose", total=len(publish_plan.parameters))
+    all_series = _derive(publish_plan, grid, cubes, facts)
 
+    facts.phase("write")
     sink = publication.sink()
     staged = stage_version(sink, publication.area_key, publish_plan.version, grid, all_series)
     facts["objects_written"] = len(staged["objects"])
+    facts.advance(len(staged["objects"]))
 
+    # Started before the transaction below, never inside it: a phase change is
+    # saved straight away, and it has no business waiting on the publish's
+    # commit.
+    facts.phase("markers")
     # The markers, last, in order, and only once the bytes they promise exist.
     sink.publish_markers(
         completion_markers(publication.area_key, publish_plan.version, publish_plan.time_until_next),
@@ -125,6 +144,7 @@ def publish(publication, facts: dict | None = None) -> dict:
     # Inline rather than queued for exactly that reason: here the ordering is a
     # property of this function, and a queued refresh would make it a property of
     # when a worker happened to pick the message up.
+    facts.phase("config")
     _refresh_config(publication)
 
     logger.info(
@@ -202,7 +222,7 @@ def _refresh_config(publication) -> None:
             logger.info("%s: refreshed %s", publication.area_key, ", ".join(written))
 
 
-def _read(publication, publish_plan):
+def _read(publication, publish_plan, facts: BuildFacts):
     """The grid, and one ``(time, point)`` cube per slot.
 
     Keyed by **slot**, not by variable slug, which is what lets everything below
@@ -229,13 +249,17 @@ def _read(publication, publish_plan):
             )
 
         cubes = {
-            slot: reader.read_series(assets, in_unit=params.BY_SLOT[slot].units)
+            slot: reader.read_series(
+                assets,
+                in_unit=params.BY_SLOT[slot].units,
+                each=lambda slot=slot: facts.advance(label=slot),
+            )
             for slot, assets in publish_plan.assets.items()
         }
     return grid, cubes
 
 
-def _derive(publish_plan, grid, cubes) -> list[Series]:
+def _derive(publish_plan, grid, cubes, facts: BuildFacts) -> list[Series]:
     """Every published series, in ``meta.json`` order.
 
     Windows are found once per length and shared by every parameter of that
@@ -253,6 +277,7 @@ def _derive(publish_plan, grid, cubes) -> list[Series]:
         times = [window.end_time for window in windows] if parameter.is_period else publish_plan.times
         values = _values_for(parameter, publish_plan, grid, cubes, windows)
         all_series.append(Series(parameter=parameter, times=times, values=values))
+        facts.advance(label=parameter.name)
 
     return all_series
 
