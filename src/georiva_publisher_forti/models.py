@@ -728,6 +728,16 @@ class FortiPublication(BuildDisciplinedModel):
         details = [finding.detail for finding in readiness.blockers(self)]
         return " ".join(details) or None
 
+    def on_blocked(self, reason: str, attempt=None) -> None:
+        """Core says this has just entered BLOCKED: put it on the run's Timeline (georiva#847).
+
+        Called on the change only, so a sweep finding it still blocked writes
+        nothing. ``attempt`` is the build that met the refusal, when one did.
+        """
+        from .publisher import record_blocked
+
+        record_blocked(self, reason, attempt)
+
     def configuration_saved(self) -> str | None:
         """An operator saved the publication or its variables: try again now.
 
@@ -1073,7 +1083,8 @@ class PublicationFailed(PublishAttemptEvent):
 
     Not written for NO_DATA (nothing has arrived to publish, and nobody has
     anything to fix) nor for a build blocked by its configuration, which core's
-    ``build_attempt`` parks BLOCKED and swallows (ADR 0054).
+    ``build_attempt`` parks BLOCKED and swallows (ADR 0054): that is
+    :class:`PublicationBlocked`.
     """
 
     label = "Forti publish failed"
@@ -1081,3 +1092,24 @@ class PublicationFailed(PublishAttemptEvent):
     @property
     def outcome_class(self):
         return OutcomeClass.FAILED
+
+
+class PublicationBlocked(PublishAttemptEvent):
+    """The publication entered BLOCKED: it cannot publish until somebody changes something.
+
+    Written on the change into BLOCKED only (core's ``on_blocked``), never by a
+    sweep that finds it still blocked; leaving and entering again writes a new
+    one (georiva#847). Filed in the chain of the run it would have published.
+    ``error`` is the reason. It names an attempt — and links to its build page —
+    only when a build met the refusal; one blocked before a claim had none.
+
+    Refused, not failed: nothing broke, but it is on the Failures page, because
+    a publication that will not publish until somebody acts is what that page is
+    for.
+    """
+
+    label = "Forti publication blocked"
+
+    @property
+    def outcome_class(self):
+        return OutcomeClass.REFUSED

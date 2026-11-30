@@ -21,12 +21,19 @@ from django.db import transaction
 
 from georiva.core import values
 from georiva.core.build_discipline import BuildFacts
-from georiva.events.context import ensure_context
+from georiva.events.context import EventContext, current_context, ensure_context, new_context, use_context
 from georiva.events.recording import record
 
 from . import derivations
 from . import parameters as params
-from .models import ACTOR, GENERATIONS_PER_REVISION, SINK_ROOT, PublicationFailed, PublicationWritten
+from .models import (
+    ACTOR,
+    GENERATIONS_PER_REVISION,
+    SINK_ROOT,
+    PublicationBlocked,
+    PublicationFailed,
+    PublicationWritten,
+)
 from .planner import NothingToPublish, PublicationRefused, latest_item_geometry, plan
 from .reader import WindowReader
 from .symbol import weather_symbol
@@ -207,14 +214,64 @@ def record_failed(publication, facts: BuildFacts | None, exc: BaseException) -> 
         logger.exception("%s: could not record the failed publish", publication.area_key)
 
 
-def _record_attempt_event(event_type, publication, facts: BuildFacts | None, error: str) -> None:
+def record_blocked(publication, reason: str, attempt=None) -> None:
+    """``PublicationBlocked``, in the chain of the run it would have published (georiva#847).
+
+    Called by core on the change into BLOCKED. ``attempt`` is the build that met
+    the refusal, or None when the block was found before a claim.
+    """
+    with use_context(_chain_for_block(publication)):
+        _record_attempt_event(
+            PublicationBlocked, publication, None, reason, build_attempt_id=attempt.pk if attempt else None
+        )
+
+
+def _chain_for_block(publication) -> EventContext:
+    """The chain in hand when it is one of the run's — a close's dispatch, a
+    sweep's revival, the build either queued — else the run's latest close's,
+    under whoever is acting: an operator's re-queue is a request of its own, but
+    what it blocked is the run's story. With no closed run, the chain in hand or
+    a new one in the publication's organisation.
+    """
+    from georiva.ingestion.models import RunIngestion, RunIngestionClosed
+
+    current = current_context()
+    run = RunIngestion.latest_closed(publication.collection)
+    closes = RunIngestionClosed.objects.filter(run=run) if run else RunIngestionClosed.objects.none()
+    if current is not None and (run is None or closes.filter(correlation_id=current.correlation_id).exists()):
+        return current
+    return run_chain(publication, actor=current.actor if current is not None else ACTOR)
+
+
+def run_chain(publication, actor: str) -> EventContext:
+    """The chain of the run a publish would publish, as ``actor`` and with no Caused-by.
+
+    The run is the planner's: the collection's latest closed one, and the chain
+    its latest close's. A publication with no closed run, or one closed before
+    events were recorded, has no chain to continue and starts one in its own
+    organisation — a chain is single-organisation.
+    """
+    from georiva.ingestion.models import RunIngestion, RunIngestionClosed
+
+    run = RunIngestion.latest_closed(publication.collection)
+    closed = RunIngestionClosed.objects.filter(run=run).order_by("-occurred_at").first() if run else None
+    if closed is None:
+        return new_context(actor=actor, organisation_id=publication.organisation.pk)
+    return EventContext(correlation_id=closed.correlation_id, actor=actor, organisation_id=closed.organisation_id)
+
+
+def _record_attempt_event(
+    event_type, publication, facts: BuildFacts | None, error: str, build_attempt_id: int | None = None
+) -> None:
     """One ``PublishAttemptEvent`` of ``event_type``; the chain's, or a new one in the publication's organisation."""
     collection = publication.collection
+    if build_attempt_id is None and facts is not None:
+        build_attempt_id = facts.attempt_pk
     with ensure_context(actor=ACTOR, organisation_id=publication.organisation.pk):
         record(
             event_type,
             publication=publication,
-            build_attempt_id=facts.attempt_pk if facts is not None else None,
+            build_attempt_id=build_attempt_id,
             publication_slug=publication.slug,
             area_key=publication.area_key,
             collection_slug=collection.slug,

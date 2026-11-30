@@ -187,7 +187,7 @@
             {% endif %}
 
             {% if entry.error %}
-                <dt>{% trans "Error" %}</dt>
+                <dt>{{ entry.error_label }}</dt>
                 <dd><code class="fb-error">{{ entry.error }}</code></dd>
             {% endif %}
         </dl>

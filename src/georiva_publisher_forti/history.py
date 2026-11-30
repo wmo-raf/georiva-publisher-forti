@@ -61,6 +61,10 @@ FAILED = "failed"
 #: ADR 0055). Holding no figures and no finish time, it would otherwise read as
 #: a failure that died at once or a publish with nothing to do.
 RUNNING = "running"
+#: Refused by the configuration (core ADR 0054): nothing broke, and retrying will
+#: not help until somebody changes what the error names. Its own word, because
+#: "failed" would send the reader to the logs and "nothing to do" would hide it.
+BLOCKED = "blocked"
 #: A failure nobody raised: the worker running the attempt died, and crash
 #: recovery completed the row for it (core ADR 0055 §7). Told apart from
 #: ``failed`` because what an operator does next differs — there is no error to
@@ -76,6 +80,7 @@ BADGE_LABELS = {
     PRUNED: "cleaned up",
     FAILED: "failed",
     RUNNING: "running",
+    BLOCKED: "blocked",
     WORKER_LOST: "worker lost",
 }
 
@@ -91,6 +96,7 @@ BADGE_CLASSES = {
     UNCHANGED: "w-text-grey-400",
     FAILED: "w-text-critical-200",
     RUNNING: "w-text-info-100",
+    BLOCKED: "w-text-critical-200",
     WORKER_LOST: "w-text-critical-200",
 }
 
@@ -161,6 +167,11 @@ class Entry:
     @property
     def badge_class(self) -> str:
         return BADGE_CLASSES.get(self.badge, "")
+
+    @property
+    def error_label(self) -> str:
+        """What the error is called: a blocked attempt's is why, not what broke."""
+        return "Why it is blocked" if self.badge == BLOCKED else "Error"
 
 
 @dataclass(frozen=True)
@@ -403,7 +414,7 @@ def _error(row) -> str:
 
 
 def _badge(row, is_retention: bool) -> str:
-    """Six states out of three columns, decided here and not in the template.
+    """Seven states out of three columns, decided here and not in the template.
 
     ``running`` is read first: a row that has started and not finished holds no
     figures, and every later test would mistake it for an outcome. ``worker
@@ -427,6 +438,8 @@ def _badge(row, is_retention: bool) -> str:
     """
     if row.outcome == row.Outcome.RUNNING:
         return RUNNING
+    if row.outcome == row.Outcome.BLOCKED:
+        return BLOCKED
     if row.worker_lost:
         return WORKER_LOST
     if row.outcome == row.Outcome.FAILURE:
