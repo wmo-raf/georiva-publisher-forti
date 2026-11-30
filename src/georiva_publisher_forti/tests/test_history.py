@@ -216,6 +216,38 @@ class RunningAttemptTests(HistoryTestCase):
         self.assertEqual(entry.duration, "4 min 30 s so far")
 
 
+class WaitingForDataTests(HistoryTestCase):
+    """A publish that found nothing to publish yet (core ``BuildNoData``): not a
+    failure — nobody has anything to fix — and said the way the "Now" line says
+    the NO_DATA status."""
+
+    def test_it_is_waiting_for_data_not_failed(self):
+        self.record(outcome=FortiPublicationBuildLog.Outcome.NO_DATA, error="no run has data for every variable yet")
+
+        entry = self.only()
+        self.assertEqual(entry.badge, history.NO_DATA)
+        self.assertEqual(entry.badge_label, "waiting for data")
+        self.assertEqual(entry.error, "no run has data for every variable yet")
+        self.assertEqual(entry.error_label, "Why it is waiting")
+
+
+class PhaseTests(HistoryTestCase):
+    def phase(self, **saved):
+        row = self.record(phases=[{"name": "plan", "position": 0, "total": None, **saved}])
+        return history.build(row).phases[0]
+
+    def test_a_blocked_phase_says_blocked_not_failed(self):
+        phase = self.phase(status="blocked", duration=0.2)
+
+        self.assertEqual(phase.status_label, "blocked")
+        self.assertNotEqual(phase.status_class, history.PHASE_CLASSES["failed"])
+
+    def test_a_phase_s_named_counts_are_beside_its_position(self):
+        phase = self.phase(status="done", duration=3.0, position=9, total=9, counts={"points": 1320})
+
+        self.assertEqual(phase.counter, "9 / 9 · 1,320 points")
+
+
 class LinkTests(HistoryTestCase):
     def test_every_row_links_to_its_build_page(self):
         row = self.record(**PUBLISHED)
