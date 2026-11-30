@@ -23,6 +23,7 @@ from django.core.cache import cache
 from django.test import TestCase, override_settings
 
 from georiva.core.models import Town
+from georiva.events.context import current_context, new_context, use_context
 from georiva.organisations.testing import DEFAULT_TEST_ORG_SLUG, dial_org, make_organisation
 from georiva_publisher_forti.verification import ResidentAreas
 
@@ -251,6 +252,24 @@ class WholeRunTests(PlacesTestCase):
         response = self.places(self.reader())
 
         self.assertEqual(response["Cache-Control"], "public, max-age=60")
+
+
+class ContextTests(PlacesTestCase):
+    def test_each_town_is_asked_in_the_context_of_the_request_that_asked(self):
+        """The pool's threads start with an empty context; the request's is
+        handed to each, so their log lines carry its cid (and a build's capture
+        would keep their warnings — core ADR 0055 §5)."""
+        seen = []
+
+        def reader(url, params=None, **kwargs):
+            seen.append(current_context())
+            return self.reader()(url, params=params, **kwargs)
+
+        with use_context(new_context(actor="system:test")) as context:
+            self.places(reader)
+
+        self.assertEqual({found.correlation_id for found in seen if found}, {context.correlation_id})
+        self.assertNotIn(None, seen)
 
 
 class TownSelectionTests(PlacesTestCase):
