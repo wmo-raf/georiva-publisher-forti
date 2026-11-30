@@ -230,14 +230,11 @@ def _chain_for_block(publication) -> EventContext:
     what it blocked is the run's story. With no closed run, the chain in hand or
     a new one in the publication's organisation.
     """
-    from georiva.ingestion.models import RunIngestion, RunIngestionClosed
-
     current = current_context()
-    run = RunIngestion.latest_closed(publication.collection)
-    closes = RunIngestionClosed.objects.filter(run=run) if run else RunIngestionClosed.objects.none()
+    run, closes = _run_closes(publication)
     if current is not None and (run is None or closes.filter(correlation_id=current.correlation_id).exists()):
         return current
-    return run_chain(publication, actor=current.actor if current is not None else ACTOR)
+    return _chain_of(publication, closes, actor=current.actor if current is not None else ACTOR)
 
 
 def run_chain(publication, actor: str) -> EventContext:
@@ -248,10 +245,20 @@ def run_chain(publication, actor: str) -> EventContext:
     events were recorded, has no chain to continue and starts one in its own
     organisation — a chain is single-organisation.
     """
+    _, closes = _run_closes(publication)
+    return _chain_of(publication, closes, actor)
+
+
+def _run_closes(publication):
+    """The collection's latest closed run, and its closes (none without one)."""
     from georiva.ingestion.models import RunIngestion, RunIngestionClosed
 
     run = RunIngestion.latest_closed(publication.collection)
-    closed = RunIngestionClosed.objects.filter(run=run).order_by("-occurred_at").first() if run else None
+    return run, RunIngestionClosed.objects.filter(run=run) if run else RunIngestionClosed.objects.none()
+
+
+def _chain_of(publication, closes, actor: str) -> EventContext:
+    closed = closes.order_by("-occurred_at").first()
     if closed is None:
         return new_context(actor=actor, organisation_id=publication.organisation.pk)
     return EventContext(correlation_id=closed.correlation_id, actor=actor, organisation_id=closed.organisation_id)
