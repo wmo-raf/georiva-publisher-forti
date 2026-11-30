@@ -11,7 +11,7 @@ from georiva.events.operations import AppendOnlyTable
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('georiva_publisher_forti', '0013_publication_failed'),
+        ('georiva_publisher_forti', '0014_build_log_claim'),
         ('organisations', '0001_initial'),
     ]
 

@@ -6,7 +6,8 @@
     Every word here was decided in `history.build` — the badge, the duration,
     which figures the attempt reached — and arrives as a value, for the reason
     the history panel gives: a distinction drawn in a template is one nobody
-    tests. Below the summary, the phases the publish went through (#843); while
+    tests. A publish whose worker died says so, and names the phase it stopped
+    in (#846). Below the summary, the phases the publish went through (#843); while
     the attempt runs the page polls `build.progress_url` every few seconds,
     redraws the outcome, the duration and the phases from what it answers, and
     reloads once the outcome is final. A finished attempt has no
@@ -179,6 +180,11 @@
                     <span class="fb-nothing">&mdash;</span>
                 {% endif %}
             </dd>
+
+            {% if build.stopped_in %}
+                <dt>{% trans "Stopped in" %}</dt>
+                <dd data-fb-stopped-in>{{ build.stopped_in }}</dd>
+            {% endif %}
 
             {% if entry.error %}
                 <dt>{{ entry.error_label }}</dt>

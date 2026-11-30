@@ -8,8 +8,8 @@ or offer Republish where the re-queue would refuse.
 Decided here, read by ``panels/now.html``: the module returns words, the
 template prints them, as :mod:`~.readiness` and :mod:`~.history` do.
 
-:attr:`Now.attempt` is the running attempt's row while a publish runs, so the
-line can link to that build's page (``history.build_url``) once forti#56 does.
+:attr:`Now.build_url` opens the running attempt's build page while a publish
+runs (forti#56); a queued publish has no attempt row yet, so no link.
 """
 
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.formats import date_format
 
+from . import history
 from .prose import stamp
 
 DISABLED = "disabled"
@@ -92,6 +93,11 @@ class Now:
     fix: Fix | None = None
     #: Whether Republish could start a publish: not blocked, nobody building.
     can_republish: bool = False
+
+    @property
+    def build_url(self) -> str:
+        """The running attempt's build page, or nothing when none runs."""
+        return history.build_url(self.attempt) if self.attempt else ""
 
     @property
     def label(self) -> str:

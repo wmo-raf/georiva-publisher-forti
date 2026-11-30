@@ -65,6 +65,11 @@ RUNNING = "running"
 #: not help until somebody changes what the error names. Its own word, because
 #: "failed" would send the reader to the logs and "nothing to do" would hide it.
 BLOCKED = "blocked"
+#: A failure nobody raised: the worker running the attempt died, and crash
+#: recovery completed the row for it (core ADR 0055 §7). Told apart from
+#: ``failed`` because what an operator does next differs — there is no error to
+#: read, only a worker to look at.
+WORKER_LOST = "worker_lost"
 
 #: What each badge says out loud. "Nothing to do" rather than "unchanged"
 #: because the row is an *attempt*, and what an operator wants to know is what
@@ -76,6 +81,7 @@ BADGE_LABELS = {
     FAILED: "failed",
     RUNNING: "running",
     BLOCKED: "blocked",
+    WORKER_LOST: "worker lost",
 }
 
 #: The colour each badge is emphasised in, in Wagtail's own utility classes and
@@ -91,6 +97,7 @@ BADGE_CLASSES = {
     FAILED: "w-text-critical-200",
     RUNNING: "w-text-info-100",
     BLOCKED: "w-text-critical-200",
+    WORKER_LOST: "w-text-critical-200",
 }
 
 #: What a failure says when the exception did not. ``build_attempt`` stores
@@ -99,6 +106,11 @@ BADGE_CLASSES = {
 #: renders as an empty row, which is the one row on the page that must never be
 #: silent.
 NO_MESSAGE = "Failed without a message. Ask your administrator to check the logs."
+
+#: What a worker-lost attempt says in place of an error it never raised.
+WORKER_LOST_MESSAGE = (
+    "The worker running this stopped before it finished — it was restarted or killed. The next sweep tries again."
+)
 
 PUBLISH_LABEL = "Publish"
 RETENTION_LABEL = "Clean-up"
@@ -261,6 +273,9 @@ class Build:
     phases: tuple[Phase, ...] = ()
     #: Where a page watching the attempt polls it; only while it runs.
     progress_url: str = ""
+    #: The phase a worker-lost attempt was in when its worker died; empty for
+    #: any other attempt, whose phases already say where it ended.
+    stopped_in: str = ""
 
     @property
     def is_running(self) -> bool:
@@ -292,7 +307,13 @@ def build(row) -> Build:
         traceback=row.traceback,
         phases=tuple(_phase(phase) for phase in row.phases or ()),
         progress_url=progress_url(row) if line.badge == RUNNING else "",
+        stopped_in=_stopped_in(row) if line.badge == WORKER_LOST else "",
     )
+
+
+def _stopped_in(row) -> str:
+    """The phase recovery failed when it completed the row: the one it was in."""
+    return next((phase.get("name", "") for phase in row.phases or () if phase.get("status") == "failed"), "")
 
 
 def progress_url(row) -> str:
@@ -387,14 +408,17 @@ def _error(row) -> str:
     """What a failed row says, which is never nothing. See :data:`NO_MESSAGE`."""
     if row.outcome != row.Outcome.FAILURE:
         return row.error
+    if row.worker_lost:
+        return WORKER_LOST_MESSAGE
     return row.error or NO_MESSAGE
 
 
 def _badge(row, is_retention: bool) -> str:
-    """Six states out of two columns, decided here and not in the template.
+    """Seven states out of three columns, decided here and not in the template.
 
     ``running`` is read first: a row that has started and not finished holds no
-    figures, and every later test would mistake it for an outcome.
+    figures, and every later test would mistake it for an outcome. ``worker
+    lost`` is a failure core's crash recovery wrote, read before ``failed``.
 
     A retention pass that pruned nothing is never recorded —
     ``prune_forti_publications`` writes a success row only when something went —
@@ -416,6 +440,8 @@ def _badge(row, is_retention: bool) -> str:
         return RUNNING
     if row.outcome == row.Outcome.BLOCKED:
         return BLOCKED
+    if row.worker_lost:
+        return WORKER_LOST
     if row.outcome == row.Outcome.FAILURE:
         return FAILED
     if is_retention:
