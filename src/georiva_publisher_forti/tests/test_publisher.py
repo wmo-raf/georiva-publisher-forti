@@ -853,6 +853,8 @@ class PrecipitationStoreTestCase(StorePublishTestCase):
     precipitation_declared = ("sum", "run_start")
     #: Temperature steps the store does not hold, by step index.
     temperature_not_held = ()
+    #: Steps no instant array holds: a model whose output starts after its run.
+    instant_not_held = ()
     #: What precipitation starts from, and accumulates per step, in kg m⁻².
     offset = 0.0
     per_step = 1.5
@@ -872,7 +874,10 @@ class PrecipitationStoreTestCase(StorePublishTestCase):
             StoreArray(
                 path,
                 values=_constant(value, shape),
-                held=(lambda run, step: step not in self.temperature_not_held) if path == "temperature_2m" else None,
+                held=lambda run, step, *_, path=path: (
+                    step not in self.instant_not_held
+                    and not (path == "temperature_2m" and step in self.temperature_not_held)
+                ),
             )
             for path, value in STORE_CONSTANTS.items()
         ]
@@ -1013,6 +1018,35 @@ class InstantSlotMissingRunStartTests(PrecipitationStoreTestCase):
 
         self.assertEqual(self.leads(planned.times), _hours(6, 12, 18, 24))
         self.assertEqual(self.window_ends("precipitation_amount_acc6h"), _hours(12, 18, 24))
+
+    def test_readiness_says_temperature_is_behind(self):
+        """The other slots hold the run's start, so temperature's gap is a step it lacks."""
+        self.close_run()
+
+        steps = self.steps_finding()
+
+        self.assertEqual(steps.state, readiness.PARTIAL)
+        self.assertEqual(steps.answer, f"4 of {len(STORE_LEADS)}")
+        self.assertIn("2t has fewer steps", steps.detail)
+
+
+class NoInstantStepAtRunStartTests(PrecipitationStoreTestCase):
+    """A model whose output starts after its run: nothing but precipitation's
+    supplied zero is at the run's start, so the intersection drops it. The run is
+    complete without that time, and readiness must not count it as a step every
+    other slot is short of — "66 of 67" on every run, for ever."""
+
+    instant_not_held = (0,)
+
+    def test_readiness_says_ready_with_the_steps_the_build_writes(self):
+        self.close_run()
+
+        steps = self.steps_finding()
+        result = publish(self.reread())
+
+        self.assertEqual(result["steps"], len(STORE_LEADS) - 1)
+        self.assertEqual(steps.state, readiness.READY)
+        self.assertEqual(steps.answer, f"{result['steps']} steps")
 
 
 class ZeroInTheAccumulationCheckTests(PrecipitationStoreTestCase):

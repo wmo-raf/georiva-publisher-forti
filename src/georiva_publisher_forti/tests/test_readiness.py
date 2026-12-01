@@ -180,6 +180,15 @@ class ReadinessTests(TestCase):
         self.assertIn("tp", steps.detail)
         self.assertEqual(report.state, readiness.PARTIAL)
 
+    def test_several_stragglers_are_named_together(self):
+        write_cogs(self.collection, self.path, steps=9, skip=("2t", "2d"))
+        make_run(self.collection)
+
+        steps = self.finding(readiness.report(self.publication), "steps")
+
+        self.assertEqual(steps.answer, "8 of 9")
+        self.assertIn("2t and 2d have fewer steps", steps.detail)
+
     def test_a_collection_that_stopped_being_a_forecast_is_reported_as_such(self):
         """The chooser offers forecast collections and the model refuses the
         rest, so the way a publication reaches this state is the collection
