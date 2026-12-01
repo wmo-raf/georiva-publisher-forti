@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 ### Watch a publish while it runs
 
@@ -25,6 +25,13 @@ retrying it and asks again each pass, the inspect page's new "Now" line says
 why and links to the page that fixes it, and saving the publication or its
 variables tries again at once. A failed publish is retried with backoff.
 
+### The read phase says how much it fetched
+
+A publish from a harvested store shows, on its read phase, how much its store
+reads fetched and how many reads it took: "1.2 MB fetched · 412 reads"
+(georiva#838). A read of COGs fetches nothing the session counts, and says
+nothing.
+
 ### Failed and blocked publishes are on the Timeline
 
 `PublicationFailed` (on the Failures page) and `PublicationBlocked` (written once,
@@ -39,7 +46,8 @@ and backoff to the publication, the two event tables, and the attempt to
 `PublicationWritten`.
 
 **Needs a core with `georiva.core.build_discipline.hooks`, `BuildNoData` and
-the watchable `build_attempt`** (wmo-raf/georiva#837).
+the watchable `build_attempt`** (wmo-raf/georiva#837), **and whose values
+session counts its store reads** (wmo-raf/georiva#838).
 
 ## 0.4.0
 
