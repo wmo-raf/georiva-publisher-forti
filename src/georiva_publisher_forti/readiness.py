@@ -76,6 +76,7 @@ from . import parameters as params
 from . import planner, units
 from .models import NOT_A_FORECAST, FortiPublication
 from .prose import listed, stamp
+from .reader import ZERO
 from .windows import publishable
 
 #: Nothing is in the way of this one.
@@ -525,15 +526,22 @@ def _steps(collection, run, mapped: dict, refused: bool) -> Finding:
             ),
         )
 
-    reached = max(len(times) for times in assets.values())
-    behind = [slot for slot, times in assets.items() if len(times) < reached]
+    # The run's steps are the times some slot has data at. The zero a running
+    # total is given at its run's start (ADR 0051) fills that slot's own gap
+    # there; it is not a step of its own. A model whose output starts after its
+    # run has no other slot at that time, the intersection drops it, and the run
+    # is complete without it — not one step short for ever.
+    with_data = {time for times in assets.values() for time, asset in times.items() if asset is not ZERO}
+    reached = len(with_data | set(shared))
+    behind = [slot for slot, times in assets.items() if not with_data <= times.keys()]
     if behind:
+        verb = "has" if len(behind) == 1 else "have"
         return Finding(
             key="steps",
             state=PARTIAL,
             answer=f"{len(shared)} of {reached}",
             detail=(
-                f"{listed(behind)} has fewer steps of the {when} run than the other variables, so "
+                f"{listed(behind)} {verb} fewer steps of the {when} run than the other variables, so "
                 f"a publish now would carry {len(shared)} of {reached} steps. Nothing needs doing."
             ),
         )

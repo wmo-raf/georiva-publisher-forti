@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### A run that starts after its reference time reads ready
+
+The inspect page's "Steps ready to publish" counted precipitation's supplied
+zero at the run's start (ADR 0051) as a step of its own. For a model whose
+output starts after its run — no instant variable at the reference time — every
+complete run read "66 of 67", naming every instant variable as behind, though
+the publish carried the whole run. A step is now a time some variable has data
+at: the zero fills precipitation's gap there and adds nothing, so such a run
+reads ready. A list of variables behind now says "have", not "has".
+
 ## 0.5.0
 
 ### Watch a publish while it runs
