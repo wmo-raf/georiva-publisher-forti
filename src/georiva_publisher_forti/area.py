@@ -24,6 +24,8 @@ from wagtail.admin.panels import FieldPanel, MultiFieldPanel
 
 from georiva.core.models import Item
 
+from . import moved_grid
+
 AREA_FIELDS = ("west", "south", "east", "north")
 
 #: How many distinct footprints the item picker shows.
@@ -103,6 +105,10 @@ class AreaPanel(MultiFieldPanel):
             context.update(
                 countries=country_extents(),
                 locked=bool(instance and instance.pk and instance.grid_id),
+                # A locked area cannot be refused any more, so a clip that cuts
+                # it is said here instead: the next publish will find its grid
+                # moved (#62).
+                past_clip=past_clip(instance),
                 # Where the page starts: a stored area opens in Custom, and so
                 # does a form the server sent back with an edge refused — the
                 # inputs and their errors have to be visible.
@@ -111,6 +117,31 @@ class AreaPanel(MultiFieldPanel):
                 items_url=reverse_items_url(),
             )
             return context
+
+
+def past_clip(instance) -> str:
+    """What to say about a pinned area the catalog's clip cuts, or nothing."""
+    if not (instance and instance.pk and instance.grid_id):
+        return ""
+    clip = moved_grid.past_the_clip(instance)
+    if clip is None:
+        return ""
+    return _(
+        "%(clip)s, and this area reaches past that boundary's box. The next publish will find "
+        "the grid moved, and the publication's page will ask you to accept the new one."
+    ) % {"clip": clip.describe()}
+
+
+def catalog_boundary(collection) -> dict | None:
+    """The collection's catalog clip as the picker offers it, or None.
+
+    Its box exactly, unpadded and unrounded: an area equal to it covers exactly
+    the cells the clip keeps.
+    """
+    clip = moved_grid.catalog_clip(collection.catalog)
+    if clip is None:
+        return None
+    return {"label": f"{clip.boundary} ({clip.mode})", "bbox": list(clip.bbox)}
 
 
 def reverse_items_url() -> str:

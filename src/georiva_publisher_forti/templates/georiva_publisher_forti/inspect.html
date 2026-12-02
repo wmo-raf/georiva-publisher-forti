@@ -207,6 +207,11 @@
             <a class="button bicolor button--icon" href="{{ mapping_url }}">
                 {% icon name="list-ul" wrapped=1 %}{% trans "Variables" %}
             </a>
+            {% if accept_grid_url %}
+                <a class="button button-secondary bicolor button--icon" href="{{ accept_grid_url }}">
+                    {% icon name="warning" wrapped=1 %}{% trans "Accept the new grid" %}
+                </a>
+            {% endif %}
             {% if now.can_republish %}
                 <form method="post" action="{{ queue_rebuild_url }}">
                     {% csrf_token %}

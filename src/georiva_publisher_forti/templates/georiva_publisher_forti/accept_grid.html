@@ -1,0 +1,90 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n wagtailadmin_tags l10n %}
+{% comment %}
+    The pinned grid beside the one a publish found, and the one button that
+    accepts it (#62). Reached from the publication's page only while a moved
+    grid is recorded; every figure is the row's own.
+{% endcomment %}
+
+{% block titletag %}{{ header_title }}{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .fg-body { max-width: 48em; }
+        .fg-table { width: 100%; border-collapse: collapse; margin: 0 0 1.5em; }
+        .fg-table th, .fg-table td { text-align: left; padding: 0.6em 0.8em 0.6em 0; border-bottom: 1px solid var(--w-color-border-furniture); vertical-align: top; }
+        .fg-table thead th { font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--w-color-grey-400); }
+        .fg-cause { font-weight: 600; margin: 0 0 1em; }
+        .fg-cost { margin: 0 0 1.5em; }
+        .fg-cost li { margin: 0 0 0.4em; }
+        .fg-actions { display: flex; gap: 0.6em; align-items: center; }
+    </style>
+{% endblock %}
+
+{% block main_content %}
+    <div class="fg-body">
+        <p class="fg-cause">{{ cause }}</p>
+
+        <table class="fg-table">
+            <thead>
+                <tr>
+                    <th scope="col"></th>
+                    <th scope="col">{% trans "Pinned" %}</th>
+                    <th scope="col">{% trans "Found by the latest publish" %}</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <th scope="row">{% trans "Points" %}</th>
+                    <td>{{ publication.point_count|localize }}</td>
+                    <td>{{ moved.point_count|localize }} ({{ moved.rows }} × {{ moved.cols }})</td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Grid" %}</th>
+                    <td><code>{{ publication.grid_id }}</code></td>
+                    <td><code>{{ moved.grid_id }}</code></td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Points span" %}</th>
+                    <td>—</td>
+                    <td>
+                        {% blocktrans trimmed with w=moved.extent.0|floatformat:4 s=moved.extent.1|floatformat:4 e=moved.extent.2|floatformat:4 n=moved.extent.3|floatformat:4 %}
+                            West {{ w }} · South {{ s }} · East {{ e }} · North {{ n }}
+                        {% endblocktrans %}
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Area" %}</th>
+                    <td colspan="2">
+                        {% blocktrans trimmed with w=publication.west s=publication.south e=publication.east n=publication.north %}
+                            West {{ w }} · South {{ s }} · East {{ e }} · North {{ n }}
+                        {% endblocktrans %}
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>{% trans "Accepting it:" %}</p>
+        <ul class="fg-cost">
+            <li>{% trans "unlocks the area until the next publish, which pins whatever grid it reads;" %}</li>
+            <li>{% trans "publishes every value against the new point list — the versions already published keep the old one until they are pruned;" %}</li>
+            <li>{% trans "costs the Forti reader one more spatial index in memory, which it keeps until it restarts." %}</li>
+        </ul>
+        {% if past_clip %}
+            <p class="fg-cost">
+                {% blocktrans trimmed %}
+                    The area reaches past the catalog's boundary, so after accepting, the publication waits until the area is edited to sit inside the boundary — choose “Catalog boundary” to use it exactly. The publish after that pins the grid.
+                {% endblocktrans %}
+            </p>
+        {% endif %}
+
+        <div class="fg-actions">
+            <form method="post" action="{{ accept_url }}">
+                {% csrf_token %}
+                <button type="submit" class="button">{% trans "Accept the new grid" %}</button>
+            </form>
+            <a class="button button-secondary" href="{{ cancel_url }}">{% trans "Cancel" %}</a>
+        </div>
+    </div>
+{% endblock %}

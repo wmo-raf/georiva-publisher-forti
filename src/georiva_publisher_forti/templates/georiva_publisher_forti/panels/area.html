@@ -1,7 +1,8 @@
 {% load i18n static %}
 {% comment %}
-    The Area panel. One of three ways to say the box, never more than one on
-    screen: a country, a sample item, or the four numbers. The mode is not
+    The Area panel. One of four ways to say the box, never more than one on
+    screen: the catalog's boundary (offered only when the catalog clips), a
+    country, a sample item, or the four numbers. The mode is not
     stored; it is inferred on load (a saved or refused area opens in Custom,
     a new one in Country).
 
@@ -27,11 +28,16 @@
 
 {% if not locked %}
     <div class="fa-modes" id="fa-modes" role="radiogroup" aria-label="{% trans 'How to set the area' %}">
+        <button type="button" role="radio" data-mode="boundary" aria-checked="false" hidden>{% trans "Catalog boundary" %}</button>
         <button type="button" role="radio" data-mode="country" aria-checked="false">{% trans "Country" %}</button>
         <button type="button" role="radio" data-mode="item" aria-checked="false">{% trans "Collection item" %}</button>
         <button type="button" role="radio" data-mode="custom" aria-checked="false">{% trans "Custom" %}</button>
     </div>
 
+    <div class="fa-pick" id="fa-pick-boundary" hidden>
+        <p id="fa-boundary-name"></p>
+        <p class="fa-note">{% trans "The box the catalog clips its data to, exactly: the area covers every cell the catalog keeps, and no cell it drops." %}</p>
+    </div>
     <div class="fa-pick" id="fa-pick-country" hidden>
         <label for="fa-country">{% trans "Country" %}</label>
         <select id="fa-country">
@@ -53,6 +59,7 @@
     </div>
 {% else %}
     <p class="fa-locked">{% trans "The area is fixed after the first publish." %}</p>
+    {% if past_clip %}<p class="fa-error" role="alert">{{ past_clip }}</p>{% endif %}
     <div hidden>{% include "wagtailadmin/panels/multi_field_panel.html" %}</div>
 {% endif %}
 
@@ -104,6 +111,13 @@
                 if (b) { map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {padding: 24, animate: false}); }
             }
         }
+        // Unrounded, for the catalog's box: an edge moved by a rounding can
+        // cover a cell the clip dropped.
+        const writeExact = function (bbox) {
+            edges.forEach(function (input, i) { input.value = bbox[i]; });
+            clearError();
+            refresh();
+        };
         const write = function (bbox) {
             const v = bbox.map(function (x) { return Math.round(x * 1e4) / 1e4; });
             edges.forEach(function (input, i) { input.value = v[i]; });
@@ -118,6 +132,7 @@
         if (!locked) {
             const modeBox = document.getElementById('fa-modes');
             const panes = {
+                boundary: document.getElementById('fa-pick-boundary'),
                 country: document.getElementById('fa-pick-country'),
                 item: document.getElementById('fa-pick-item'),
                 custom: document.getElementById('fa-custom'),
@@ -125,7 +140,9 @@
             const countries = JSON.parse(document.getElementById('fa-countries').textContent);
             const countrySelect = document.getElementById('fa-country');
             const itemSelect = document.getElementById('fa-item');
-            let mode = null, items = [];
+            let mode = null, items = [], boundary = null;
+            const boundaryButton = modeBox.querySelector('button[data-mode="boundary"]');
+            const boundaryName = document.getElementById('fa-boundary-name');
             const picked = {country: false, item: false};
 
             const setMode = function (next) {
@@ -138,7 +155,10 @@
             };
             modeBox.addEventListener('click', function (ev) {
                 const b = ev.target.closest('button[data-mode]');
-                if (b) { setMode(b.dataset.mode); }
+                if (!b) { return; }
+                setMode(b.dataset.mode);
+                // Choosing it is the pick: there is only one box to choose.
+                if (b.dataset.mode === 'boundary' && boundary) { writeExact(boundary.bbox); }
             });
 
             // Country: a plain select; typing a name jumps to it.
@@ -156,7 +176,10 @@
             const load = async function () {
                 itemSelect.length = 1;
                 items = [];
+                boundary = null;
                 picked.item = false;
+                boundaryButton.hidden = true;
+                if (mode === 'boundary') { setMode('country'); }
                 if (!collection || !collection.value) {
                     itemSelect.disabled = true;
                     itemSelect.options[0].textContent = '— choose a collection first —';
@@ -164,8 +187,12 @@
                 }
                 try {
                     const r = await fetch(itemsUrl + '?collection=' + encodeURIComponent(collection.value), {credentials: 'same-origin'});
-                    items = (await r.json()).items;
-                } catch (err) { items = []; }
+                    const body = await r.json();
+                    items = body.items;
+                    boundary = body.boundary || null;
+                } catch (err) { items = []; boundary = null; }
+                boundaryButton.hidden = !boundary;
+                if (boundary) { boundaryName.textContent = boundary.label; }
                 itemSelect.disabled = !items.length;
                 itemSelect.options[0].textContent = items.length ? '— choose —' : '— no items with a footprint —';
                 items.forEach(function (it, i) {

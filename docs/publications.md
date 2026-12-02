@@ -21,12 +21,17 @@ One publication per collection, in the Wagtail admin under **Forti publications*
   *missing* `latest/<area>` reads as version **0** and sends the reader looking
   for `<area>/0/complete.json`: fatal at startup, and the error does not mention
   the area name.
-- **Extent** — give it a margin. A border town is asked for from both sides, and
-  an area that stops at the boundary answers "outside coverage" to half of them.
+- **Extent** — where the catalog does not clip, give it a margin: a border town
+  is asked for from both sides, and an area that stops at the border answers
+  "outside coverage" to half of them. Where the catalog **clips** to a boundary,
+  keep the area inside the boundary's box — **Catalog boundary** in the Area
+  panel uses it exactly. The clip stores only the cells that box covers, so an
+  area past it has no data there, and a grid pinned past it is cut again whenever
+  the clip changes. The form refuses such an area, and so does the first publish.
   The resulting point list is **pinned**: a later build that produces a different
   one is refused rather than published, because every stored value is addressed
   by an ordinal into that list and `rawdataforecaster` caches its s2 index under
-  the list's MD5.
+  the list's MD5. See [When the grid moves](#when-the-grid-moves).
 
 ## The variable mapping
 
@@ -228,6 +233,30 @@ serving.
 It resets to 0 on the next run, so it is not a running total — it counts within
 one run only. At `generation = 100` the publish is refused rather than wrapped:
 that number is the stamp the run's next revision claims.
+
+### When the grid moves
+
+A publish that reads a different point list from the pinned one is refused, and
+the publication is **blocked**, not failed: no retry can succeed until somebody
+acts (#62). What the grid moved to is recorded on the publication, and the
+refusal names the likely cause — a catalog clip that cuts the area, a clip set or
+changed since the first publish, or else the source raster's geometry.
+
+It stays blocked while the run a publish would read has the geometry it was
+refused on. A new run, or the run re-ingested onto another grid, lifts it for
+one publish to look again — one build per new geometry, never one per sweep.
+
+Two ways through:
+
+- **Put back what moved it** — revert the clip, or re-ingest the run onto the
+  grid that was pinned. The next publish finds the pinned grid and carries on.
+- **Accept the new grid** — the button on the publication's page shows the
+  pinned grid beside the new one. Accepting unlocks the area, raises the
+  generation, and is recorded as a `GridAccepted` event under whoever accepted
+  it. The next publish pins whatever grid it reads, so if the area reaches past
+  the catalog's boundary, it waits until the area is edited to sit inside it.
+  Versions already published keep their own point list until they are pruned,
+  and `rawdataforecaster` holds one more s2 index until it restarts.
 
 ### Renaming a published model
 

@@ -24,18 +24,20 @@ from georiva.core.build_discipline import BuildFacts
 from georiva.events.context import EventContext, current_context, ensure_context, new_context, use_context
 from georiva.events.recording import record
 
-from . import derivations
+from . import derivations, moved_grid
 from . import parameters as params
 from .history import BYTES_FETCHED
 from .models import (
     ACTOR,
     GENERATIONS_PER_REVISION,
     SINK_ROOT,
+    FortiPublication,
+    GridAccepted,
     PublicationBlocked,
     PublicationFailed,
     PublicationWritten,
 )
-from .planner import NothingToPublish, PublicationRefused, latest_item_geometry, plan
+from .planner import ConfigurationRefused, NothingToPublish, PublicationRefused, latest_item_geometry, plan
 from .reader import WindowReader
 from .symbol import weather_symbol
 from .windows import find_windows
@@ -52,13 +54,19 @@ logger = logging.getLogger(__name__)
 RUNS_KEPT = 5
 
 
-class GridMoved(Exception):
+class GridMoved(ConfigurationRefused):
     """The point list is not the one pinned on the publication.
 
     Refused rather than published: ``rawdataforecaster`` caches its s2 index
     under the MD5 of the coordinates and never frees it (`dataset.go:123`), so a
     grid that changes shape leaks an index per run — and every stored value is
     addressed by an ordinal into a list that just moved.
+
+    Blocking, not failing (#62): no retry can succeed until somebody accepts the
+    new grid or puts back what moved it, so the publication is parked BLOCKED
+    rather than retried every hour. What it moved to is recorded first
+    (:func:`~.moved_grid.record`), which is what the readiness finding that keeps
+    it blocked reads.
     """
 
 
@@ -130,6 +138,7 @@ def publish(publication, facts: BuildFacts | None = None) -> dict:
             input_fingerprint=publish_plan.fingerprint,
             grid_id=grid.identifier,
             point_count=grid.point_count,
+            moved_grid={},
             # Written back because the planner may have *reset* it: a new run
             # publishes at generation 0 whatever the field said, and a row left
             # reading 4 while its stamp ends 00 is a row whose next hand-raise to 5
@@ -222,6 +231,40 @@ def record_blocked(publication, reason: str, attempt=None) -> None:
     """
     with use_context(_chain_for_block(publication)):
         _record_attempt_event(PublicationBlocked, publication, reason, attempt.pk if attempt else None)
+
+
+def accept_moved_grid(publication) -> bool:
+    """Let go of the pinned grid for the one a publish found (#62); whether it did.
+
+    Clears ``grid_id``, which unlocks the area, so the next publish pins
+    whatever grid it reads; empties ``moved_grid``, which lifts the block it
+    caused; and records :class:`GridAccepted` under whoever is acting. The
+    generation is raised as for any change to the bytes of a run already
+    published: the same run under a new grid has to outrank what the reader
+    holds. Conditional on the grid still being the one pinned, so two operators
+    accepting at once record one acceptance.
+    """
+    moved = publication.moved_grid
+    if not moved or not publication.grid_id:
+        return False
+    with transaction.atomic(), ensure_context(actor=ACTOR, organisation_id=publication.organisation.pk):
+        cleared = FortiPublication.objects.filter(pk=publication.pk, grid_id=publication.grid_id).update(
+            grid_id="", moved_grid={}
+        )
+        if not cleared:
+            return False
+        record(
+            GridAccepted,
+            **_identity(publication, None),
+            replaced_grid_id=publication.grid_id,
+            replaced_point_count=publication.point_count,
+            accepted_grid_id=moved["grid_id"],
+            accepted_point_count=moved["point_count"],
+        )
+        publication.register_configuration_change()
+    publication.grid_id = ""
+    publication.moved_grid = {}
+    return True
 
 
 def _chain_for_block(publication) -> EventContext:
@@ -332,11 +375,20 @@ def _read(publication, publish_plan, facts: BuildFacts):
         grid = reader.resolve(publish_plan.geometry_asset)
         facts.count("points", grid.point_count)
 
+        # Not pinned past the clip: a grid pinned there moves whenever the clip
+        # does (#62). ``blocked_reason`` says the same before any claim.
+        if not publication.grid_id:
+            clip = moved_grid.past_the_clip(publication)
+            if clip is not None:
+                raise ConfigurationRefused(f"{publication.area_key}: {moved_grid.unpinnable(clip)}")
+
         if publication.grid_id and publication.grid_id != grid.identifier:
+            moved_grid.record(publication, grid, publish_plan.reference_time)
             raise GridMoved(
-                f"{publication.area_key}: the point list changed — pinned {publication.grid_id}, "
-                f"now {grid.identifier} ({grid.point_count} points). Either the bbox was edited "
-                f"or the source raster's geometry moved; both invalidate every stored ordinal."
+                f"{publication.area_key}: the point list changed — pinned {publication.grid_id} "
+                f"({publication.point_count} points), now {grid.identifier} ({grid.point_count} points). "
+                f"{moved_grid.cause(publication)} If the new grid is right, accept it on the "
+                f"publication's page; otherwise put back what moved it."
             )
 
         def step_read(slot):
