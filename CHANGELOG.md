@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.6.0
+
+### A moved grid blocks until somebody accepts it
+
+A publish that reads a point list other than the one pinned (`GridMoved`) used
+to fail and retry every hour, with no way through but editing the database. It
+now blocks (core ADR 0054, #62, ADR 0010). The publish records what the grid
+moved to, and the inspect page's new "Grid points unchanged" row shows it next
+to the pinned grid. When the catalog clips to a boundary, the message names that
+clip as the likely cause. A new run, or a re-ingest onto another grid, lifts the
+block for one publish to look again, so it costs one build per new geometry.
+
+**Accept the new grid**, on the publication's page, clears the pinned grid and
+unlocks the area. It also raises the generation and records `GridAccepted` under
+the operator. The next publish pins whatever it reads. Accepting readdresses
+every stored value, and the reader keeps the old grid's index, so the
+confirmation page shows both grids first.
+
+### An area stays inside the box its catalog clips to
+
+An area past the boundary's box is the part a clip change cuts. The form
+refuses one while no grid is pinned and names each edge that is past the box,
+and the first publish refuses it too. A pinned area gets a warning on its Area
+panel. The area picker has a new **Catalog boundary** choice that uses the box
+exactly, without rounding.
+
+**Migration 0017** adds `FortiPublication.moved_grid` and the `GridAccepted`
+event table.
+
+**Use with a core that has wmo-raf/georiva#875**. Before that fix, a catalog
+that clips dropped the east and south edge cells, so a pinned grid moved as soon
+as the catalog started to clip.
+
 ## 0.5.1
 
 ### A run that starts after its reference time reads ready
