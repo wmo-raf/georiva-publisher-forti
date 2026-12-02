@@ -55,7 +55,7 @@ from wagtail.admin.forms import WagtailAdminModelForm
 
 from georiva.core.models import Variable
 
-from . import mapping
+from . import mapping, moved_grid
 from . import parameters as params
 from .area import AREA_FIELDS, locked_extent_error
 from .models import FortiVariableMapping
@@ -242,7 +242,38 @@ class FortiPublicationForm(WagtailAdminModelForm):
         if self.instance and self.instance.pk:
             self._refuse_stranding_the_mapping(cleaned)
             self._refuse_moving_the_area(cleaned)
+        self._refuse_an_area_past_the_clip(cleaned)
         return cleaned
+
+    def _refuse_an_area_past_the_clip(self, cleaned) -> None:
+        """An area the catalog's clip would cut is refused while it can still move.
+
+        A catalog that clips its data keeps the cells its boundary's box covers
+        and no others, so the part of an area past that box has no data — and an
+        area pinned past it is cut the day its catalog starts to clip, which
+        moves its grid (#62). Refused here, where the operator is choosing the
+        area. Once a grid is pinned the area cannot move, so the Area panel says
+        it instead.
+        """
+        if self.instance and self.instance.grid_id:
+            return
+        collection = cleaned.get("collection")
+        area = tuple(cleaned.get(name) for name in AREA_FIELDS)
+        if collection is None or None in area:
+            return
+        clip = moved_grid.catalog_clip(collection.catalog)
+        if clip is None or not moved_grid.reaches_past(area, clip.bbox):
+            return
+        west, south, east, north = clip.bbox
+        self.add_error(
+            None,
+            f"{clip.describe()}, and this area reaches past that boundary's box (west {west:g}, "
+            f"south {south:g}, east {east:g}, north {north:g}). There is no data there. Keep the area "
+            f"inside the box, or choose “Catalog boundary” to use it exactly.",
+        )
+        # On the edges too, so the Area panel opens on the numbers to change.
+        for name, value in moved_grid.edges_past(area, clip.bbox).items():
+            self.add_error(name, f"Past the boundary's box, which ends at {value:g}.")
 
     def _refuse_moving_the_area(self, cleaned) -> None:
         """The area does not move once a grid is pinned.

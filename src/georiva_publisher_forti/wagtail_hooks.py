@@ -99,8 +99,8 @@ from georiva.core.menus import PUBLICATIONS_MENU_HOOK
 from georiva.organisations.access import get_org_object_or_404
 from georiva.organisations.scoping import OrgScopedViewSetMixin
 
-from . import forms, history, now, readiness, verification
-from .area import AreaPanel, recent_item_extents
+from . import forms, history, moved_grid, now, readiness, verification
+from .area import AreaPanel, catalog_boundary, recent_item_extents
 from .links import SNIPPET, inspect_url
 from .models import FortiPublication, FortiPublicationBuildLog
 
@@ -279,6 +279,13 @@ class FortiPublicationInspectView(InspectView):
             "servable": self.object.published_version is not None,
         }
         context["can_change"] = can_change(self.request.user)
+        # Offered only while a publish has found the grid moved and recorded
+        # what to: there is nothing to accept otherwise.
+        context["accept_grid_url"] = (
+            reverse("forti_publication_accept_grid", args=[self.object.pk])
+            if self.object.moved_grid and self.object.grid_id
+            else ""
+        )
         context["incomplete_label"] = forms.INCOMPLETE_LABEL
         return context
 
@@ -424,6 +431,11 @@ def register_forti_admin_urls():
             name="forti_publication_mapping",
         ),
         path(
+            "forti/publication/<int:publication_pk>/accept-grid/",
+            accept_grid,
+            name="forti_publication_accept_grid",
+        ),
+        path(
             "forti/publication/<int:publication_pk>/queue-rebuild/",
             queue_rebuild,
             name="forti_publication_queue_rebuild",
@@ -492,7 +504,7 @@ def area_items(request):
     except ValueError:
         raise Http404 from None
     collection = get_org_object_or_404(request, Collection, pk=pk)
-    return JsonResponse({"items": recent_item_extents(collection)})
+    return JsonResponse({"items": recent_item_extents(collection), "boundary": catalog_boundary(collection)})
 
 
 def verification_panel(request):
@@ -649,6 +661,59 @@ def _scoped_attempt(request, publication_pk, build_pk):
         pk=build_pk,
     )
     return publication, attempt
+
+
+def accept_grid(request, publication_pk):
+    """Show the pinned grid beside the one a publish found, and accept it (#62).
+
+    A GET shows both and what accepting costs; a POST accepts. Gated like the
+    form: accepting unlocks the area and changes what is published. Reached only
+    while a moved grid is recorded — otherwise there is nothing to compare, and
+    the inspect page does not offer it.
+    """
+    from .publisher import accept_moved_grid
+
+    publication = _scoped_publication(request, publication_pk)
+    if not can_change(request.user):
+        return permission_denied(request)
+
+    if not (publication.moved_grid and publication.grid_id):
+        messages.info(request, _("%s has no moved grid to accept.") % publication.slug)
+        return redirect(inspect_url(publication))
+
+    if request.method == "POST":
+        if accept_moved_grid(publication):
+            publication.refresh_from_db()
+            say_what_happens_next(
+                request,
+                publication,
+                _("The new grid of %s is accepted. The area can be changed until the next publish pins it.")
+                % publication.slug,
+            )
+        else:
+            messages.warning(
+                request, _("The grid of %s changed while you were looking. Check it again.") % publication.slug
+            )
+        return redirect(inspect_url(publication))
+
+    moved = publication.moved_grid
+    context = {
+        "breadcrumbs_items": [
+            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+            {"url": reverse(f"{SNIPPET}:list"), "label": _("Forti publications")},
+            {"url": inspect_url(publication), "label": publication.slug},
+            {"url": None, "label": _("Accept the new grid")},
+        ],
+        "header_title": _("Accept the new grid — %s") % publication.slug,
+        "header_icon": "warning",
+        "publication": publication,
+        "moved": moved,
+        "cause": moved_grid.cause(publication),
+        "past_clip": moved_grid.past_the_clip(publication),
+        "accept_url": reverse("forti_publication_accept_grid", args=[publication.pk]),
+        "cancel_url": inspect_url(publication),
+    }
+    return render(request, "georiva_publisher_forti/accept_grid.html", context)
 
 
 @require_POST

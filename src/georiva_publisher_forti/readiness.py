@@ -72,8 +72,8 @@ from dataclasses import dataclass
 from georiva.core.build_discipline import hooks
 from georiva.ingestion.models import RunIngestion
 
+from . import moved_grid, planner, units
 from . import parameters as params
-from . import planner, units
 from .models import NOT_A_FORECAST, FortiPublication
 from .prose import listed, stamp
 from .reader import ZERO
@@ -149,7 +149,7 @@ VERDICTS = {
 }
 
 
-#: The six questions, in the order an operator meets them: the key a caller names
+#: The questions, in the order an operator meets them: the key a caller names
 #: a finding by, and the words the page heads its row with. One table rather than
 #: a pair of arguments at each construction, so that the key a test asks for and
 #: the subject a reader sees cannot come apart.
@@ -160,6 +160,7 @@ SUBJECTS = {
     "runs": "Forecast runs received",
     "slots": "Variables set",
     "units": "Units convert",
+    "grid": "Grid points unchanged",
     "steps": "Steps ready to publish",
 }
 
@@ -274,6 +275,35 @@ def _above(publication, run, mapped) -> tuple[Finding, ...]:
         _runs(collection, run),
         _slots(collection, mapped, blank, foreign, gaps),
         _units(mapped),
+        _grid(publication, run),
+    )
+
+
+def _grid(publication, run) -> Finding:
+    """Whether the run a publish would read gives the grid pinned at the first one.
+
+    Only a publish knows the grid — it is cut from the raster — so this reads
+    what the last refusal recorded (:mod:`~.moved_grid`), not the raster. It
+    blocks while that refusal still stands, and is what keeps a publication
+    BLOCKED by a moved grid rather than retried every pass (#62).
+    """
+    if not publication.grid_id:
+        clip = moved_grid.past_the_clip(publication)
+        if clip is not None:
+            return Finding(
+                key="grid", state=BLOCKED, answer="area past the boundary", detail=moved_grid.unpinnable(clip)
+            )
+        return Finding(key="grid", state=READY, answer="fixed at the first publish")
+    if not moved_grid.still_moved(publication, run):
+        return Finding(key="grid", state=READY, answer=f"{publication.point_count:,} points")
+    return Finding(
+        key="grid",
+        state=BLOCKED,
+        answer="moved",
+        detail=(
+            f"{moved_grid.summary(publication)} {moved_grid.cause(publication)} "
+            "Accept the new grid on this page if it is right; otherwise put back what moved it."
+        ),
     )
 
 

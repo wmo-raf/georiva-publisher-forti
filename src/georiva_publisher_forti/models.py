@@ -278,6 +278,11 @@ class FortiPublication(BuildDisciplinedModel):
         help_text="Fingerprint of the grid of points, fixed at the first publish.",
     )
     point_count = models.PositiveIntegerField(default=0, editable=False, verbose_name="Grid points")
+    # What the grid moved to, when a publish found it moved (``moved_grid.record``):
+    # kept so the page that asks an operator to accept it can show it, and so the
+    # block it caused can tell whether it still stands. Emptied by a publish and
+    # by accepting it.
+    moved_grid = models.JSONField(default=dict, blank=True, editable=False)
 
     # =========================================================================
     # What was last published (derived cache)
@@ -1074,3 +1079,30 @@ class PublicationBlocked(PublishAttemptEvent):
     @property
     def outcome_class(self):
         return OutcomeClass.REFUSED
+
+
+class GridAccepted(PublishEvent):
+    """An operator accepted a moved grid (#62).
+
+    The pinned grid is let go and the area unlocked, so the next publish pins
+    whatever grid it reads. Recorded because it is a decision with a cost the
+    record should keep: every stored value is addressed by its ordinal in the
+    point list, and ``rawdataforecaster`` caches an s2 index per grid and never
+    frees it. The actor is whoever accepted it.
+    """
+
+    label = "Forti grid accepted"
+
+    replaced_grid_id = models.CharField(max_length=32)
+    replaced_point_count = models.PositiveIntegerField()
+    accepted_grid_id = models.CharField(max_length=32)
+    accepted_point_count = models.PositiveIntegerField()
+
+    class Meta(DomainEvent.Meta):
+        pass
+
+    def summary(self):
+        return (
+            f"Accepted a new grid for {self.area_key}: {self.accepted_point_count:,} points "
+            f"in place of {self.replaced_point_count:,}"
+        )
