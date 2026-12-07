@@ -13,7 +13,9 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from georiva.core.models import Collection
+from georiva.core.models import Catalog, Collection
+from georiva.core.views.catalog_settings import catalog_settings
+from georiva.core.views.collection_settings import collection_settings
 from georiva.organisations.testing import dial_org
 from georiva_publisher_forti import now
 from georiva_publisher_forti.models import FortiPublication, FortiPublicationBuildLog
@@ -109,8 +111,28 @@ class NowLineTests(NowTestCase):
 
         line = self.now()
 
-        self.assertEqual(line.fix.label, "Edit collection")
-        self.assertIn(str(self.collection.pk), line.fix.url)
+        self.assertEqual(line.fix.label, "Collection settings")
+        self.assertEqual(line.fix.url, collection_settings.tab_url(self.collection, "publishing"))
+
+    def test_a_switched_off_catalog_is_fixed_on_the_catalogs_settings(self):
+        catalog = self.collection.catalog
+        Catalog.objects.filter(pk=catalog.pk).update(is_active=False)
+        self.set(status=FortiPublication.Status.BLOCKED, blocked_because="switched off")
+
+        line = self.now()
+
+        self.assertEqual(line.fix.label, "Catalog settings")
+        self.assertEqual(line.fix.url, catalog_settings.tab_url(catalog, "describe"))
+
+    def test_a_collection_that_is_not_a_forecast_leads_to_the_collection_page(self):
+        # Whether a collection is a forecast is fixed when it is created: no tab changes it.
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False)
+        self.set(status=FortiPublication.Status.BLOCKED, blocked_because="not a forecast")
+
+        line = self.now()
+
+        self.assertEqual(line.fix.label, "Open collection")
+        self.assertEqual(line.fix.url, reverse("collection_items_list", args=[self.collection.pk]))
 
     def test_a_failure_says_when_what_and_the_next_retry(self):
         self.publication.mark_failed("the grid moved")
