@@ -215,23 +215,33 @@ def _last_attempt(publication):
 
 
 def _fix(publication) -> Fix | None:
-    """The page that changes what blocks it, from the first blocking finding."""
-    from georiva.core.views.viewsets import CatalogViewSet, CollectionViewSet
+    """The page that changes what blocks it, from the first blocking finding.
+
+    A catalog and a collection have no edit form: each is changed one settings
+    tab at a time (GeoRiva ADR 0059), so the fix is the tab holding the setting.
+    Whether a collection is a forecast is fixed when it is created, so that one
+    leads to the Collection page, where it is read.
+    """
+    from georiva.core.views.catalog_settings import catalog_settings
+    from georiva.core.views.collection_settings import collection_settings
 
     from . import planner, readiness
 
     blockers = readiness.blockers(publication)
     if not blockers:
         return None
-    where = _FIXED_ON.get(blockers[0].key, _VARIABLES)
+    key = blockers[0].key
+    where = _FIXED_ON.get(key, _VARIABLES)
     collection = publication.collection
-    if blockers[0].key == "active" and collection.is_active and planner.switched_off(collection):
+    if key == "active" and collection.is_active and planner.switched_off(collection):
         where = _CATALOG
     if where == _VARIABLES:
         return Fix("Edit variables", reverse("forti_publication_mapping", args=[publication.pk]))
     if where == _CATALOG:
-        return Fix("Edit catalog", reverse(CatalogViewSet().get_url_name("edit"), args=[collection.catalog_id]))
-    return Fix("Edit collection", reverse(CollectionViewSet().get_url_name("edit"), args=[collection.pk]))
+        return Fix("Catalog settings", catalog_settings.tab_url(collection.catalog, "describe"))
+    if key == "forecast":
+        return Fix("Open collection", reverse("collection_items_list", args=[collection.pk]))
+    return Fix("Collection settings", collection_settings.tab_url(collection, "publishing"))
 
 
 def _when(moment) -> str:
