@@ -95,7 +95,7 @@ from wagtail.permissions import ModelPermissionPolicy
 from wagtail.snippets.models import register_snippet
 from wagtail.snippets.views.snippets import CreateView, EditView, IndexView, InspectView, SnippetViewSet
 
-from georiva.core.menus import PUBLICATIONS_MENU_HOOK
+from georiva.core.menus import INSTANCE_MENU_HOOK, PUBLICATIONS_MENU_HOOK
 from georiva.organisations.access import get_org_object_or_404
 from georiva.organisations.scoping import OrgScopedViewSetMixin
 
@@ -475,16 +475,16 @@ class SuperuserMenuItem(MenuItem):
         return bool(request.user.is_superuser)
 
 
-@hooks.register("register_settings_menu_item")
+@hooks.register(INSTANCE_MENU_HOOK)
 def register_forti_serving_menu_item():
-    """Settings rather than the sidebar: this is how the instance is deployed,
-    not data anybody browses. It sits beside Boundaries, which is gated the same
-    way and for the same kind of reason."""
+    """Settings › Instance rather than the sidebar: this is how the instance is
+    deployed, not data anybody browses — beside core's Users, Groups and
+    Unattributed events, for the instance admin alone."""
     return SuperuserMenuItem(
         _("Forecast serving status"),
         reverse_lazy("forti_verification_panel"),
         icon_name="site",
-        order=130,
+        order=100,
     )
 
 
