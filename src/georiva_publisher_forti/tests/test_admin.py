@@ -819,3 +819,38 @@ class MenuTests(TestCase):
 
         self.assertIn("Forti", children)
         self.assertNotIn("Forti publications", children)
+
+
+class ServingStatusMenuTests(TestCase):
+    """Forecast serving status is how the instance is deployed: Settings › Instance, for superusers."""
+
+    def _request(self, superuser):
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/admin/")
+        request.user = make_user(f"reader-{superuser}", superuser=superuser)
+        return request
+
+    def _labels(self, menu, request):
+        return [str(item.label) for item in menu.menu_items_for_request(request)]
+
+    def test_it_sits_in_the_instance_group_not_loose_in_settings(self):
+        from wagtail.admin.menu import settings_menu
+
+        from georiva.core.menus import instance_menu
+
+        request = self._request(superuser=True)
+        self.assertIn("Forecast serving status", self._labels(instance_menu, request))
+        self.assertNotIn("Forecast serving status", self._labels(settings_menu, request))
+
+    def test_it_comes_after_cores_own_instance_entries(self):
+        from georiva.core.menus import instance_menu
+
+        request = self._request(superuser=True)
+        items = sorted(instance_menu.menu_items_for_request(request), key=lambda item: item.order)
+        self.assertEqual(str(items[-1].label), "Forecast serving status")
+
+    def test_a_non_superuser_does_not_see_it(self):
+        from georiva.core.menus import instance_menu
+
+        self.assertNotIn("Forecast serving status", self._labels(instance_menu, self._request(superuser=False)))
