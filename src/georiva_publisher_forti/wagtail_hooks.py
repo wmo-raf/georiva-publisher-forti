@@ -41,7 +41,8 @@ done, and a page showing half a chain would answer a question nobody asked.
 What that gave up, explicitly, was that an organisation administrator could not
 see whether their own model is resident and at which version. That is repaired
 where it was always going to be — beside the publication, whose organisation
-*is* known — by :class:`ResidencyColumn` on the listing, and **not** by widening
+*is* known — by the residency on each card of the listing
+(:class:`FortiPublicationIndexView`), and **not** by widening
 this page's audience to the documents it cannot narrow. An area row is one key,
 one version and one organisation; a configuration sha describes one document
 governing every tenant and narrows to nobody. That difference is the whole of
@@ -74,6 +75,7 @@ through ``OrgScopedViewSetMixin``, the hand-written ones through
 """
 
 import logging
+from dataclasses import dataclass
 
 from django.contrib import messages
 from django.forms.models import ModelChoiceIterator
@@ -82,20 +84,21 @@ from django.shortcuts import redirect, render
 from django.urls import path, reverse, reverse_lazy
 from django.utils import timezone
 from django.utils.formats import date_format
-from django.utils.functional import cached_property
+from django.utils.timesince import timesince
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_POST
 from wagtail import hooks
 from wagtail.admin.auth import permission_denied
 from wagtail.admin.menu import MenuItem
 from wagtail.admin.panels import FieldPanel, MultiFieldPanel, ObjectList
-from wagtail.admin.ui.menus import MenuItem as RowMenuItem
-from wagtail.admin.ui.tables import Column
 from wagtail.permissions import ModelPermissionPolicy
 from wagtail.snippets.models import register_snippet
 from wagtail.snippets.views.snippets import CreateView, EditView, IndexView, InspectView, SnippetViewSet
 
+from georiva.core.build_discipline.states import BUILD_STATES, BuildState, build_state
 from georiva.core.menus import INSTANCE_MENU_HOOK, PUBLICATIONS_MENU_HOOK
+from georiva.core.views.badges import Badge
+from georiva.core.views.cards import CardListingMixin, CardRow, ChipGroup, ChipOption, SortOption
 from georiva.organisations.access import get_org_object_or_404
 from georiva.organisations.scoping import OrgScopedViewSetMixin
 
@@ -153,44 +156,6 @@ class ForecastCollectionsOnlyMixin:
         # new class governs nothing until the choices are rebuilt through it.
         field.widget.choices = field.choices
         return form
-
-
-class ResidencyColumn(Column):
-    """What is actually resident, beside what the database says was published.
-
-    The two are different facts, and the listing showed only the second — so an
-    operator read "published, version N" and had nothing to tell them whether
-    any process was serving it. The one surface that knew was the instance-wide
-    panel, which an organisation administrator may not open.
-
-    **One read for the whole page.** ``rawdataforecaster``'s status document
-    lists every area at once, so the reading is a ``cached_property`` on the
-    column and the column is built per request: the first cell pays for the
-    read and every other cell is a dictionary lookup. A column that read per row
-    would put object storage's deadline on the *page* rather than on the read,
-    and a listing of twenty models would be twenty round trips.
-
-    **Narrowed by construction.** :meth:`~.verification.ResidentAreas.of` takes
-    the publication whose row is being rendered, so a cell can only ever ask
-    about the area it already holds — there is no call shape here that returns
-    somebody else's row. Why that is safe on a page the panel is not is argued
-    once, in this module's docstring.
-    """
-
-    cell_template_name = "georiva_publisher_forti/tables/residency_cell.html"
-
-    @cached_property
-    def resident(self):
-        """The one read, made when the first cell asks and not before.
-
-        Lazy rather than eager in ``__init__`` so a listing with no rows — a
-        fresh organisation, or a search that matched nothing — does not touch
-        object storage to render an empty table.
-        """
-        return verification.resident_areas()
-
-    def get_value(self, instance):
-        return self.resident.of(instance)
 
 
 #: The fields the inspect page reads as the publication's identity, and the
@@ -290,53 +255,125 @@ class FortiPublicationInspectView(InspectView):
         return context
 
 
-class FortiPublicationIndexView(IndexView):
-    """The listing, with residency spliced in beside the published version.
+#: A publication switched off by its operator: still listed, read as set aside, last.
+DISABLED = BuildState("disabled", _("Disabled"), "grey", "no-view", 90)
 
-    The column is built here rather than declared in ``list_display`` because it
-    holds a per-request reading: a column instance on the viewset would be built
-    once at import and would then serve the first request's answer to every
-    request after it, for the life of the process.
+
+@dataclass(kw_only=True)
+class PublicationRow(CardRow):
+    """One publication's card on the listing."""
+
+    publication: FortiPublication
+    #: What ``rawdataforecaster`` holds for it, a :class:`~.verification.Residency`: set for a
+    #: page by :meth:`FortiPublicationIndexView.decorate_page`.
+    residency: object = None
+
+    @classmethod
+    def of(cls, publication):
+        collection = publication.collection
+        return cls(
+            name=publication.slug,
+            detail_url=inspect_url(publication),
+            icon="site",
+            status=build_state(publication.status) if publication.is_enabled else DISABLED,
+            is_inactive=not publication.is_enabled,
+            search_texts=[collection.name, collection.slug, collection.catalog.name],
+            publication=publication,
+        )
+
+    @property
+    def collection_badges(self):
+        publication = self.publication
+        return [
+            Badge(publication.collection.name),
+            Badge(publication.get_visibility_display(), style=publication.visibility),
+        ]
+
+    @property
+    def last_built_label(self):
+        # timesince says "1 week, 5 days"; on a scan surface the leading unit is the signal.
+        built_at = self.publication.built_at
+        return timesince(built_at).split(",")[0] if built_at else ""
+
+    @property
+    def error(self):
+        """Why the last publish failed or what blocks it, while that is still its status."""
+        publication = self.publication
+        failing = publication.status in (FortiPublication.Status.FAILED, FortiPublication.Status.BLOCKED)
+        return publication.error if publication.is_enabled and failing else ""
+
+
+def _by_status(row):
+    return (row.status.rank, row.name)
+
+
+def _by_last_built(row):
+    # Newest first, a publication never built last.
+    built_at = row.publication.built_at
+    return (built_at is None, -built_at.timestamp() if built_at else 0, row.name)
+
+
+class FortiPublicationIndexView(CardListingMixin, IndexView):
+    """The listing: a card listing (core/views/cards.py), one card per publication.
+
+    **One residency read for the whole page.** ``rawdataforecaster``'s status document
+    lists every area at once, so :meth:`decorate_page` reads it once, for the page's
+    cards only, and each card is a dictionary lookup. A read per card would put object
+    storage's deadline on the *page* rather than on the read, and a listing of twenty
+    models would be twenty round trips; a page with no cards makes no read at all.
+
+    **Narrowed by construction.** :meth:`~.verification.ResidentAreas.of` takes the
+    publication whose card is being built, so a card can only ever ask about the area it
+    already holds — there is no call shape here that returns somebody else's. Why that is
+    safe on a page the verification panel is not is argued once, in this module's
+    docstring.
     """
 
-    #: The column whose answer this one qualifies. Beside it rather than at the
-    #: end, because the pair is the point — "published N, resident N" is one
-    #: fact read across two cells, and a column between them would break it.
-    RESIDENCY_AFTER = "published_version"
+    noun_plural = _("publications")
+    add_label = _("Add your first publication")
+    chip_groups = [
+        ChipGroup(
+            param="status",
+            label=_("Status"),
+            all_label=_("Any status"),
+            options=[
+                ChipOption(state.key, state.label)
+                for state in sorted([*BUILD_STATES.values(), DISABLED], key=lambda state: state.rank)
+            ],
+            key_of=lambda row: row.status.key,
+        ),
+        ChipGroup(
+            param="visibility",
+            label=_("Visibility"),
+            all_label=_("Any visibility"),
+            options=[ChipOption(value, label) for value, label in FortiPublication.Visibility.choices],
+            key_of=lambda row: row.publication.visibility,
+        ),
+    ]
+    sort_options = [
+        SortOption("status", _("Status"), _by_status),
+        SortOption("name", _("Name A–Z"), lambda row: row.name),
+        SortOption("last_built", _("Last built"), _by_last_built),
+    ]
 
-    def get_base_queryset(self):
-        """``area_key`` reaches through the catalog to the organisation, and a
-        listing page asks every row for one. Without this the column is a query
-        per row — which would undo, in the database, exactly what the single
-        status read buys on the network."""
-        return super().get_base_queryset().select_related("collection__catalog__organisation")
+    def get_rows(self):
+        # area_key reaches through the catalog to the organisation, and every card asks for one.
+        publications = self.get_base_queryset().select_related("collection__catalog__organisation")
+        return [PublicationRow.of(publication) for publication in publications]
 
-    @cached_property
-    def columns(self):
-        columns = list(super().columns)
-        residency = ResidencyColumn("resident", label=_("Resident"))
-        after = next(
-            (index for index, column in enumerate(columns) if column.name == self.RESIDENCY_AFTER),
-            len(columns) - 1,
-        )
-        columns.insert(after + 1, residency)
-        return columns
+    def decorate_page(self, rows):
+        if not rows:
+            return
+        resident = verification.resident_areas()
+        for row in rows:
+            row.residency = resident.of(row.publication)
 
-    def get_list_more_buttons(self, instance):
-        """Mapping beside Edit, on every row: it is the other half of
-        configuring a publication, and the listing is where an operator goes
-        to find the one they mean to configure."""
-        buttons = super().get_list_more_buttons(instance)
-        if can_change(self.request.user):
-            buttons.append(
-                RowMenuItem(
-                    _("Variables"),
-                    url=reverse("forti_publication_mapping", args=[instance.pk]),
-                    icon_name="list-ul",
-                    priority=15,
-                )
-            )
-        return buttons
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        user = self.request.user
+        context["can_change"] = can_change(user)
+        context["can_delete"] = ModelPermissionPolicy(FortiPublication).user_has_permission(user, "delete")
+        return context
 
 
 class FortiPublicationCreateView(ForecastCollectionsOnlyMixin, CreateView):
@@ -373,9 +410,11 @@ class FortiPublicationViewSet(OrgScopedViewSetMixin, SnippetViewSet):
     # Into core's Publications group, which is what makes this a plugin's entry
     # rather than a plugin deciding it deserves top-level rank in the sidebar.
     menu_hook = PUBLICATIONS_MENU_HOOK
-    list_display = ["slug", "collection", "visibility", "status", "published_version", "built_at"]
-    list_filter = ["status", "visibility", "is_enabled"]
+    # A card listing rather than Wagtail's table: its own page and results templates, and
+    # its chips in place of the filter drawer.
     index_view_class = FortiPublicationIndexView
+    index_template_name = "georiva_publisher_forti/listing/index.html"
+    index_results_template_name = "georiva_publisher_forti/listing/results.html"
     add_view_class = FortiPublicationCreateView
     edit_view_class = FortiPublicationEditView
     inspect_view_enabled = True

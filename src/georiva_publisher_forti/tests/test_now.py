@@ -290,7 +290,7 @@ class RepublishTests(NowTestCase):
 
 
 class ListPageTests(TestCase):
-    def test_the_status_column_and_filter_offer_blocked(self):
+    def test_the_status_chip_and_filter_offer_blocked(self):
         dial_org(self.client)
         self.client.force_login(make_org_admin("org-admin"))
         publication = make_publication(make_collection())
@@ -300,6 +300,7 @@ class ListPageTests(TestCase):
             reverse("wagtailsnippets_georiva_publisher_forti_fortipublication:list"), {"status": "blocked"}
         )
 
-        self.assertContains(response, publication.slug)
-        self.assertContains(response, ">Blocked<")
-        self.assertContains(response, 'value="blocked"')
+        self.assertEqual([row.name for row in response.context["rows"]], [publication.slug])
+        self.assertEqual(response.context["rows"][0].status.label, "Blocked")
+        status = response.context["chip_groups_by_param"]["status"]
+        self.assertEqual([(chip["key"], chip["count"], chip["on"]) for chip in status["chips"]], [("blocked", 1, True)])

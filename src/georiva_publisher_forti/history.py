@@ -95,8 +95,9 @@ BADGE_LABELS = {
 }
 
 #: The colour each badge is emphasised in, in Wagtail's own utility classes and
-#: beside its own ``w-status`` pill — which is how :class:`~.wagtail_hooks.ResidencyColumn`
-#: already colours six words, and the reason it does: a plugin has no business
+#: beside its own ``w-status`` pill — which is how the listing
+#: (:class:`~.wagtail_hooks.FortiPublicationIndexView`) already colours six words, and the
+#: reason it does: a plugin has no business
 #: adding admin CSS for what the admin already has. The word carries the state
 #: and the colour only emphasises it, so a badge with no rule here renders in the
 #: table's ordinary text rather than in somebody else's colour.
