@@ -121,7 +121,7 @@ STATE_LABELS = {
 
 #: The colour each state is emphasised in, in Wagtail's own utility classes and
 #: beside its own ``w-status`` pill — the answer :mod:`~.history` and
-#: :class:`~.wagtail_hooks.ResidencyColumn` already reached, and for its reason:
+#: :class:`~.wagtail_hooks.FortiPublicationIndexView` already reached, and for its reason:
 #: a plugin has no business shipping admin CSS for what the admin already has.
 #: The word carries the state and the colour only finds it, so a state with no
 #: rule here renders in the table's ordinary text rather than in another's colour.

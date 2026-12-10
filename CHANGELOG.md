@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### The publications listing is a card listing
+
+Publications are now listed as core's card listing, like the Feeds listing
+(core #961), instead of Wagtail's table. Each card shows:
+
+- the publication's status (Ready, Failed, Blocked and so on, or Disabled when
+  switched off);
+- its collection, visibility and residency;
+- when it was last built and what it published;
+- why it failed, while that is still its status.
+
+Status and visibility chips with counts replace the filter drawer, and a sort
+(Status, Name, Last built) replaces the column headers. The ⋯ menu holds Edit,
+Republish and Delete. Variables is the card's button. The bulk-action checkboxes
+are gone.
+
+Needs core with the card listing (#961).
+
 ## 0.6.0
 
 ### A moved grid blocks until somebody accepts it

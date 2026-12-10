@@ -1,0 +1,14 @@
+{% comment %}
+    One publication's answer to "is my model actually being served", from the one status
+    read the whole page shares. Takes `residency`, a verification.Residency.
+
+    The word carries the state and the colour only emphasises it, in Wagtail's own utility
+    classes: "unreachable" and "not published yet" are different words as well as different
+    colours — collapsing them reports an outage as an instance that has simply not cut over.
+
+    The version is printed unlocalised, from `figure`: it is an identifier that happens to
+    be spelled in digits, compared by eye against the published version and against a path
+    on the bucket, so a thousands separator would make the page disagree with both.
+{% endcomment %}
+<span class="w-status {{ residency.badge_class }}" title="{{ residency.detail }}">{{ residency.badge_label }}</span>
+{% if residency.figure %}<span title="{{ residency.detail }}">{{ residency.figure }}</span>{% endif %}

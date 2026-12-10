@@ -50,7 +50,7 @@ EDIT_URL = "wagtailsnippets_georiva_publisher_forti_fortipublication:edit"
 PUBLISHED = 178835040000
 
 #: One run older, so a reader holding it disagrees with what the database says
-#: was published — the state the column exists to make visible.
+#: was published — the state the residency exists to make visible.
 BEHIND = 178813440000
 
 
@@ -201,7 +201,7 @@ class PublicationIndexResidencyTests(TemporarySinkMixin, TestCase):
 
     An area row narrows safely to one organisation and a configuration digest
     does not, which is the whole reason this can be an organisation
-    administrator's column while the page above stays the instance admin's. The
+    administrator's while the page above stays the instance admin's. The
     distinctions have to survive the narrowing: a document that could not be
     read is not a document that is not there, and a listing that collapsed them
     would report an outage as an instance that has not cut over.
@@ -225,18 +225,18 @@ class PublicationIndexResidencyTests(TemporarySinkMixin, TestCase):
         self.client.force_login(user or make_org_admin("org-admin"))
 
     def test_the_resident_version_is_shown_beside_the_published_one(self):
-        """Asserted on the resident cell's own markup, not on the digits.
+        """Asserted on the residency's own markup, not on the digits.
 
         When the two agree they are the same digits, so asserting the number is
-        merely *present* is an assertion the ``published_version`` column
-        satisfies on its own: the test passed while proving only that a column
-        the page already had still rendered. Counting occurrences does not fix
-        it either — the version is in the cell's ``title`` sentences as well, so
-        the count tracks the tooltip wording rather than the figure.
+        merely *present* is an assertion the card's published version satisfies
+        on its own: the test would pass while proving only that a figure the
+        page already had still rendered. Counting occurrences does not fix it
+        either — the version is in the residency's ``title`` sentences as well,
+        so the count tracks the tooltip wording rather than the figure.
 
         The figure is the one place the version renders as a span's whole text
-        (``residency_cell.html``); the published column renders it bare in its
-        ``<td>``. That is what makes this an assertion about *this* cell.
+        (``listing/_residency.html``); the card's body renders the published one
+        in a ``<b>``. That is what makes this an assertion about *this* figure.
         """
         write_forecaster(areas=[{"area": self.area, "available": PUBLISHED, "loaded": PUBLISHED}])
         self.sign_in()
@@ -249,7 +249,7 @@ class PublicationIndexResidencyTests(TemporarySinkMixin, TestCase):
 
     def test_a_resident_version_behind_the_published_one_is_told_apart_from_agreement(self):
         """Published and resident become two facts rather than one assumed to
-        imply the other, which is the whole point of the column."""
+        imply the other, which is the whole point of the residency."""
         write_forecaster(areas=[{"area": self.area, "available": BEHIND, "loaded": BEHIND}])
         self.sign_in()
 
@@ -379,10 +379,10 @@ class PublicationIndexResidencyTests(TemporarySinkMixin, TestCase):
         self.assertContains(response, ">no status</span>")
         self.assertNotContains(response, ">unreachable</span>")
 
-    def test_the_results_partial_carries_the_column_too(self):
+    def test_the_results_partial_carries_the_residency_too(self):
         """Wagtail builds ``results/`` from the same ``index_view_class``
         (`viewsets/model.py:259`), which is what makes search, filtering and
-        paging keep the column and keep it to one read. That is an internal a
+        paging keep the residency and keep it to one read. That is an internal a
         version bump could move, and every other test here goes through the full
         page — so the partial is asserted on its own."""
         write_forecaster(areas=[{"area": self.area, "available": PUBLISHED, "loaded": PUBLISHED}])
@@ -410,10 +410,10 @@ class PublicationIndexResidencyTests(TemporarySinkMixin, TestCase):
         self.assertEqual(exists.call_count, 0)
 
     def test_the_reading_does_not_outlive_the_request_that_made_it(self):
-        """The trap the column is shaped around. The reading is cached on the
-        column and the column is built per request — declared in ``list_display``
-        it would be built once at import, and every request for the life of the
-        process would be answered with the first one's reading."""
+        """The trap the listing is shaped around. The reading is made per request,
+        by the view's ``decorate_page`` — cached anywhere built once at import, a
+        column declared in ``list_display`` say, every request for the life of
+        the process would be answered with the first one's reading."""
         write_forecaster(areas=[{"area": self.area, "available": BEHIND, "loaded": BEHIND}])
         self.sign_in()
 

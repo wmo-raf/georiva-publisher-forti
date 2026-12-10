@@ -1,0 +1,41 @@
+{% extends "wagtailadmin/generic/index.html" %}
+{% load static %}
+
+{% comment %}
+    The Forti publications listing: a card listing (core/cards/listing_results.html), its
+    cards in results.html, which the header search box re-renders on its own, so anything
+    here is loaded once.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/status.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/cards.css' %}">
+    <style>
+        /* A card's facts: its collection and visibility badges, then its residency. */
+        .forti-card__facts {
+            display: inline-flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 0.6rem;
+        }
+        .forti-card__residency {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+        }
+        /* What it last built and published, muted, as a feed's card says when it ran. */
+        .forti-card__build {
+            margin: 0;
+            font-size: 0.8rem;
+            color: var(--w-color-text-meta);
+        }
+        .forti-card__build b { color: var(--w-color-text-label); font-weight: 600; }
+    </style>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'core/js/cards.js' %}"></script>
+{% endblock %}

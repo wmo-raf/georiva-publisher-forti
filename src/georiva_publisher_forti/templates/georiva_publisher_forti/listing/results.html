@@ -1,0 +1,71 @@
+{% extends "core/cards/listing_results.html" %}
+{% load i18n l10n wagtailadmin_tags %}
+
+{% comment %}
+    Results-only fragment of the Forti publications listing, swapped in by the header search
+    box: one card per publication. The stylesheets are linked from index.html.
+{% endcomment %}
+
+{% block card_facts %}
+    {% comment %}
+        Which collection it publishes and who may ask for it, then whether rawdataforecaster
+        is serving it: published and resident are two facts, read side by side.
+    {% endcomment %}
+    <span class="forti-card__facts">
+        {% include "core/badges/_badges.html" with badges=row.collection_badges %}
+        {% if row.residency %}
+            <span class="forti-card__residency">{% trans "Resident" %}: {% include "georiva_publisher_forti/listing/_residency.html" with residency=row.residency %}</span>
+        {% endif %}
+    </span>
+{% endblock %}
+
+{% block card_actions %}
+    {% with publication=row.publication %}
+        {% if can_change %}
+            <a class="button button-small button-secondary" href="{% url 'forti_publication_mapping' publication.pk %}">{% trans "Variables" %}</a>
+        {% endif %}
+        {% if can_change or can_delete %}
+            {% blocktrans trimmed with name=row.name asvar menu_label %}More options for {{ name }}{% endblocktrans %}
+            {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=menu_label %}
+                {% if can_change %}
+                    <a href="{% url 'wagtailsnippets_georiva_publisher_forti_fortipublication:edit' publication.pk %}">{% icon name="edit" %}{% trans "Edit" %}</a>
+                    <form method="post" action="{% url 'forti_publication_queue_rebuild' publication.pk %}">
+                        {% csrf_token %}
+                        <button type="submit">{% icon name="rotate" %}{% trans "Republish" %}</button>
+                    </form>
+                {% endif %}
+                {% if can_delete %}
+                    <a href="{% url 'wagtailsnippets_georiva_publisher_forti_fortipublication:delete' publication.pk %}">{% icon name="bin" %}{% trans "Delete" %}</a>
+                {% endif %}
+            {% enddropdown %}
+        {% endif %}
+    {% endwith %}
+{% endblock %}
+
+{% block card_body %}
+    {% comment %}
+        What it last built and published, from its own fields; its whole history is on its
+        inspect page. Then why it failed, or what blocks it, while that is still its status.
+    {% endcomment %}
+    {% with publication=row.publication %}
+        <div class="gr-cards-card__body">
+            <p class="forti-card__build">
+                {% if row.last_built_label %}
+                    {% blocktrans with when=row.last_built_label %}Built {{ when }} ago{% endblocktrans %}
+                {% else %}
+                    {% trans "Never built" %}
+                {% endif %}
+                {% if publication.published_version is not None %}
+                    &middot; {% trans "version" %} <b>{{ publication.published_version|unlocalize }}</b>
+                    &middot; {% blocktrans trimmed count counter=publication.published_step_count %}<b>{{ counter }}</b> step{% plural %}<b>{{ counter }}</b> steps{% endblocktrans %}
+                    &middot; {% blocktrans trimmed count counter=publication.point_count with n=publication.point_count|intcomma %}<b>{{ n }}</b> point{% plural %}<b>{{ n }}</b> points{% endblocktrans %}
+                {% else %}
+                    &middot; {% trans "not published yet" %}
+                {% endif %}
+            </p>
+            {% if row.error %}
+                <p class="gr-cards-card__reason">{{ row.error }}</p>
+            {% endif %}
+        </div>
+    {% endwith %}
+{% endblock %}
