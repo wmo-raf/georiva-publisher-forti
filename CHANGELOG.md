@@ -13,6 +13,14 @@ more after the upgrade, and blocks again if its grid is still another.
 
 Needs core with a grid per asset (#1090).
 
+### The Forti containers follow an external S3 login
+
+The sidecar and `rawdataforecaster` always logged in to the storage as
+`MINIO_ROOT_USER`. They now use `AWS_ACCESS_KEY_ID` with `AWS_SECRET_ACCESS_KEY`
+from `.env`, as core does (core #1085). A key left there without its secret is
+still ignored. Servers using the bundled storage need no change. Others download
+`docker-compose.forti.yml` again (README, "Installing").
+
 ## 0.7.0
 
 ### The publications listing is a card listing

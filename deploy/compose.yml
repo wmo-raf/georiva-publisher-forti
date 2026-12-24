@@ -102,6 +102,15 @@ x-forti-settings: &forti-settings
   GEORIVA_FORTI_PLACES_CONCURRENCY: ${GEORIVA_FORTI_PLACES_CONCURRENCY:-}
   GEORIVA_FORTI_PLACES_WAIT: ${GEORIVA_FORTI_PLACES_WAIT:-}
 
+# The storage login core uses: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY from
+# `.env` as a pair, else the bundled storage's. Core ignores a key set without its
+# secret, so here AWS_ACCESS_KEY_ID is then empty, and AWS_ACCESS_KEY is what the
+# AWS SDK in rawdataforecaster reads next. `sync.sh` does the same.
+x-storage-login: &storage-login
+  AWS_ACCESS_KEY_ID: ${AWS_SECRET_ACCESS_KEY:+${AWS_ACCESS_KEY_ID:-${MINIO_ROOT_USER}}}
+  AWS_ACCESS_KEY: ${MINIO_ROOT_USER}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD}}
+
 services:
   georiva:
     environment:
@@ -152,8 +161,7 @@ services:
       FORTI_BUCKET: ${GEORIVA_PUBLICATIONS_BUCKET:-georiva-publications}
       FORTI_S3_ENDPOINT: ${AWS_S3_ENDPOINT_URL:-http://georiva-minio:9000}
       FORTI_SYNC_INTERVAL: ${FORTI_SYNC_INTERVAL:-60}
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD}}
+      <<: *storage-login
     volumes:
       - forti-config:/config
       - forti-status:/status
@@ -195,8 +203,7 @@ services:
       - -status-dir
       - /status
     environment:
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD}}
+      <<: *storage-login
       AWS_REGION: ${AWS_S3_REGION_NAME:-us-east-1}
     volumes:
       # Read-only: the sidecar is the only writer of /config, and the bucket is
@@ -302,6 +309,7 @@ configs:
       : "$${FORTI_BUCKET:?no bucket configured}"
       : "$${FORTI_S3_ENDPOINT:?no endpoint configured}"
       : "$${FORTI_PREFIX:?no prefix configured}"
+      : "$${AWS_ACCESS_KEY_ID:=$${AWS_ACCESS_KEY:-}}"
       : "$${AWS_ACCESS_KEY_ID:?no access key}"
       : "$${AWS_SECRET_ACCESS_KEY:?no secret key}"
 

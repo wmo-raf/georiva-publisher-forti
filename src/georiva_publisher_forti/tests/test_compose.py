@@ -183,7 +183,7 @@ class ArtifactTests(SimpleTestCase):
         resolves them from core's ``.env`` at up time."""
         rendered = COMPOSE_PATH.read_text()
 
-        self.assertIn("AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}", rendered)
+        self.assertIn("AWS_ACCESS_KEY: ${MINIO_ROOT_USER}", rendered)
         self.assertIn("${AWS_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD}}", rendered)
 
     def test_the_sync_script_is_run_by_a_named_interpreter(self):
@@ -207,6 +207,58 @@ class ArtifactTests(SimpleTestCase):
         self.assertNotIn(":spike", " ".join(images))
         for image in images:
             self.assertRegex(image, r":[^}]+}$", f"{image} floats")
+
+
+def interpolate(text, env):
+    """``text`` with compose's ``${X}``, ``${X:-default}`` and ``${X:+alternative}``, innermost first."""
+
+    def value(match):
+        name, operator, word = match.groups()
+        current = env.get(name, "")
+        if operator == ":+":
+            return word if current else ""
+        return current or word or ""
+
+    while re.search(r"\$\{", text):
+        text = re.sub(r"\$\{(\w+)(?:(:[-+])([^${}]*))?\}", value, text)
+    return text
+
+
+class StorageLoginTests(SimpleTestCase):
+    """Both containers log in to the storage with the login core uses (core #1085)."""
+
+    BUNDLED = {"MINIO_ROOT_USER": "root", "MINIO_ROOT_PASSWORD": "root-secret"}
+
+    def login(self, service, **env):
+        """What the container ends up with: an empty ``AWS_ACCESS_KEY_ID`` gives way to
+        ``AWS_ACCESS_KEY``, in the AWS SDK the reader is built on and in ``sync.sh``."""
+        environment = load()["services"][service]["environment"]
+        values = {
+            name: interpolate(environment.get(name, ""), {**self.BUNDLED, **env})
+            for name in ("AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY")
+        }
+        return values["AWS_ACCESS_KEY_ID"] or values["AWS_ACCESS_KEY"], values["AWS_SECRET_ACCESS_KEY"]
+
+    def assertLogin(self, expected, **env):
+        for service in (SIDECAR, FORECASTER):
+            with self.subTest(service=service):
+                self.assertEqual(self.login(service, **env), expected)
+
+    def test_another_storage_is_logged_in_to_with_its_own_pair(self):
+        self.assertLogin(("key", "secret"), AWS_ACCESS_KEY_ID="key", AWS_SECRET_ACCESS_KEY="secret")
+
+    def test_the_bundled_storage_is_the_default(self):
+        self.assertLogin(("root", "root-secret"))
+        self.assertLogin(("root", "root-secret"), AWS_ACCESS_KEY_ID="", AWS_SECRET_ACCESS_KEY="")
+
+    def test_a_key_left_over_without_its_secret_is_ignored(self):
+        self.assertLogin(("root", "root-secret"), AWS_ACCESS_KEY_ID="left-over")
+
+    def test_a_secret_alone_still_goes_with_the_bundled_user(self):
+        self.assertLogin(("root", "secret"), AWS_SECRET_ACCESS_KEY="secret")
+
+    def test_the_sidecar_falls_back_as_the_sdk_does(self):
+        self.assertIn(': "$${AWS_ACCESS_KEY_ID:=$${AWS_ACCESS_KEY:-}}"', sync_code())
 
 
 class SettingsPassthroughTests(SimpleTestCase):
