@@ -383,7 +383,7 @@ def _read(publication, publish_plan, facts: BuildFacts):
                 raise ConfigurationRefused(f"{publication.area_key}: {moved_grid.unpinnable(clip)}")
 
         if publication.grid_id and publication.grid_id != grid.identifier:
-            moved_grid.record(publication, grid, publish_plan.reference_time)
+            moved_grid.record(publication, grid, publish_plan.geometry_asset, publish_plan.reference_time)
             raise GridMoved(
                 f"{publication.area_key}: the point list changed — pinned {publication.grid_id} "
                 f"({publication.point_count} points), now {grid.identifier} ({grid.point_count} points). "

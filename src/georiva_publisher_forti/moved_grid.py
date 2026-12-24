@@ -9,9 +9,9 @@ that has to outlive the attempt that met it:
   pinned grid and the new one side by side without reading a raster.
 - **Whether it still stands.** The refusal parks the publication BLOCKED (core
   ADR 0054), and the sweep asks :func:`still_moved` — through the readiness
-  findings — on every pass while it is. It stands while the run a publish would
-  read has the geometry the refusal was made on: the same item, with the same
-  bounds and size. A new run, or the same run re-ingested on another grid, lifts
+  findings — on every pass while it is. It stands while the file the refusal was
+  made on is still one a publish would read, on the same grid. A new run, the same
+  run re-ingested on another grid, or another variable mapped in its place lifts
   it for one publish to look again; that publish either pins nothing new and
   succeeds, or meets the move and blocks again. One build per new geometry, never
   one per sweep.
@@ -21,6 +21,8 @@ that has to outlive the attempt that met it:
 """
 
 from dataclasses import dataclass
+
+from georiva.core.models import Asset
 
 #: Below this, an area's edge is on the boundary's edge rather than past it.
 EDGE = 1e-9
@@ -107,24 +109,22 @@ def cause(publication) -> str:
     return f"{clip.describe()}. A clip set or changed since the first publish moves the grid."
 
 
-def geometry_of(publication, reference_time) -> list | None:
-    """What the refusal is pinned to: the run's geometry item, and its grid.
+def geometry_of(asset) -> list:
+    """Where ``asset``'s cells are: its bounds and size.
 
-    The item a publish reads the geometry from (:func:`~.planner.latest_item_geometry`),
-    with its bounds and size — so a new run (a new item) or a re-ingest onto
-    another grid (new bounds or size) reads as a change.
+    The asset's, not its item's: an item can hold files on several grids, and
+    then has no size and covers them all (georiva#1074). A Remote or Store asset
+    records no grid here, so what its item says stands in for it.
     """
-    from .planner import latest_item_geometry
-
-    item = latest_item_geometry(publication.collection, reference_time)
-    if item is None:
-        return None
-    bounds = [round(float(v), 9) for v in item.bounds] if item.bounds else None
-    return [item.pk, bounds, item.width, item.height]
+    source = asset.grid or asset.item
+    bounds = [round(float(v), 9) for v in source.bounds] if source.bounds else None
+    return [bounds, source.width, source.height]
 
 
-def record(publication, grid, reference_time) -> dict:
-    """Write what the grid moved to onto the publication, and return it."""
+def record(publication, grid, asset, reference_time) -> dict:
+    """Write what the grid moved to onto the publication, and return it.
+
+    ``asset`` is the one ``grid`` was read from (:func:`~.planner.geometry_asset`)."""
     from .models import FortiPublication
 
     moved = {
@@ -139,7 +139,8 @@ def record(publication, grid, reference_time) -> dict:
             float(grid.latitude.max()),
         ],
         "reference_time": reference_time.isoformat(),
-        "geometry": geometry_of(publication, reference_time),
+        "asset": asset.pk,
+        "geometry": geometry_of(asset),
     }
     FortiPublication.objects.filter(pk=publication.pk).update(moved_grid=moved)
     publication.moved_grid = moved
@@ -147,13 +148,26 @@ def record(publication, grid, reference_time) -> dict:
 
 
 def still_moved(publication, run) -> bool:
-    """Whether the recorded move still stands for the run a publish would read."""
+    """Whether the recorded move still stands for the run a publish would read.
+
+    A move recorded before the asset was named with it does not: one publish looks again."""
     moved = publication.moved_grid
     if not moved or not publication.grid_id or run is None:
         return False
     if moved.get("grid_id") == publication.grid_id:
         return False
-    return geometry_of(publication, run.reference_time) == moved.get("geometry")
+    mapped = {variable.pk for variable in publication.mapped_variables().values() if variable is not None}
+    asset = (
+        Asset.objects.filter(
+            pk=moved.get("asset"),
+            item__collection=publication.collection_id,
+            item__reference_time=run.reference_time,
+            variable__in=mapped,
+        )
+        .select_related("item")
+        .first()
+    )
+    return asset is not None and geometry_of(asset) == moved.get("geometry")
 
 
 def summary(publication) -> str:
