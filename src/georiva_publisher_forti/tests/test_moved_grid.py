@@ -12,13 +12,13 @@ from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.test import TestCase
 from django.urls import reverse
 
-from georiva.core.models import Catalog, Item
+from georiva.core.models import Asset, Catalog, Item, Variable
 from georiva.events.context import new_context
 from georiva.events.tasks import context_to_headers
 from georiva.organisations.testing import dial_org
 from georiva_publisher_forti import moved_grid, readiness, tasks
 from georiva_publisher_forti.models import FortiPublication, GridAccepted
-from georiva_publisher_forti.planner import ConfigurationRefused
+from georiva_publisher_forti.planner import ConfigurationRefused, plan
 from georiva_publisher_forti.publisher import GridMoved, accept_moved_grid, publish
 
 from .factories import BBOX, REFERENCE_TIME, make_collection, make_publication, make_run, make_user
@@ -53,6 +53,15 @@ def move_the_grid(publication):
 def reingest_onto_another_grid(collection):
     """The run's items, re-ingested: same rows, another footprint."""
     Item.objects.filter(collection=collection).update(bounds=[30.0, 0.0, 40.0, 10.0], width=40, height=40)
+
+
+def on_several_grids(collection):
+    """The run's items as core leaves them when their files differ: the area of
+    them all and no size, each file saying its own grid."""
+    Item.objects.filter(collection=collection).update(bounds=[0.0, -40.0, 60.0, 40.0], width=None, height=None)
+    Asset.objects.filter(item__collection=collection).update(
+        raster_bounds=[30.0, 0.0, 40.0, 10.0], crs="EPSG:4326", width=40, height=40
+    )
 
 
 class MovedGridTestCase(PublishTestCase):
@@ -122,6 +131,10 @@ class RefusalTests(MovedGridTestCase):
 
 
 class BlockTests(MovedGridTestCase):
+    def read_by_a_publish(self):
+        """The file a publish takes its grid from."""
+        return plan(self.reread()).geometry_asset
+
     def test_it_blocks_while_the_run_has_the_geometry_it_was_refused_on(self):
         self.publish_then_move()
 
@@ -144,6 +157,50 @@ class BlockTests(MovedGridTestCase):
     def test_a_reingest_onto_another_grid_lifts_it(self):
         self.publish_then_move()
         reingest_onto_another_grid(self.collection)
+
+        self.assertIsNone(self.reread().blocked_reason())
+
+    def test_a_file_reingested_onto_another_grid_lifts_it_where_its_item_holds_several(self):
+        """Such an Item has no size of its own, and covers all its files: neither
+        changes with one of them (georiva#1074)."""
+        on_several_grids(self.collection)
+        self.publish_then_move()
+        self.assertIsNotNone(self.reread().blocked_reason())
+
+        Asset.objects.filter(pk=self.read_by_a_publish().pk).update(
+            raster_bounds=[31.0, 1.0, 39.0, 9.0], width=32, height=32
+        )
+
+        self.assertIsNone(self.reread().blocked_reason())
+
+    def test_another_files_grid_does_not_lift_it(self):
+        on_several_grids(self.collection)
+        self.publish_then_move()
+
+        Asset.objects.exclude(pk=self.read_by_a_publish().pk).update(
+            raster_bounds=[31.0, 1.0, 39.0, 9.0], width=32, height=32
+        )
+
+        self.assertIsNotNone(self.reread().blocked_reason())
+
+    def test_mapping_another_variable_in_its_place_lifts_it(self):
+        """What a publish now reads was not refused, and may be on the pinned grid."""
+        self.publish_then_move()
+        refused = self.read_by_a_publish().variable
+        other = Variable.objects.get(pk=refused.pk)
+        other.pk, other.slug = None, "another"
+        other._state.adding = True
+        other.save()
+
+        self.publication.variable_mappings.filter(variable=refused).update(variable=other)
+
+        self.assertIsNone(self.reread().blocked_reason())
+
+    def test_a_move_recorded_before_the_file_was_named_is_looked_at_again(self):
+        self.publish_then_move()
+        moved = self.reread().moved_grid
+        moved.pop("asset", None)
+        FortiPublication.objects.filter(pk=self.publication.pk).update(moved_grid=moved)
 
         self.assertIsNone(self.reread().blocked_reason())
 

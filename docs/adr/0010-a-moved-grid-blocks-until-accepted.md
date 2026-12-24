@@ -30,9 +30,11 @@ showed three things wrong on this side, whatever moves a grid:
 **A moved grid blocks.** `GridMoved` is core's blocking refusal (ADR 0054 in
 core). The publish records what the grid moved to on the publication before
 refusing, and a readiness row reads that record, so `blocked_reason` and the
-build agree. The row blocks while the run a publish would read has the geometry
-the refusal was made on: its geometry item, with that item's bounds and size. A
-new run or a re-ingest onto another grid lifts it for one publish to look again.
+build agree. The row blocks while the file the refusal was made on is still one a
+publish would read, with the same bounds and size. The file, not its item: an item
+can hold files on several grids, and then has no size of its own (georiva#1074). A
+new run, a re-ingest onto another grid or another variable mapped in that file's
+place lifts it for one publish to look again.
 So it costs one build per new geometry, not one per sweep, and nothing has to
 recognise a fix for the fix to be tried.
 

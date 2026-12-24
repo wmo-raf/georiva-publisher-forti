@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### A moved grid is watched on its file, not its item
+
+An item can now hold files on several grids (core #1074), and then says no size
+and covers them all. A publication blocked by a moved grid compared the item, so
+putting back the file that moved could leave it blocked until the next run. It
+now compares the file the publish read, and mapping another variable in that
+file's place lifts the block too. A publication already blocked is tried once
+more after the upgrade, and blocks again if its grid is still another.
+
+Needs core with a grid per asset (#1090).
+
 ## 0.7.0
 
 ### The publications listing is a card listing
