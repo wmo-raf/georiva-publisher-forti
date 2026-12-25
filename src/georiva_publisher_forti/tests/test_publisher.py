@@ -24,7 +24,7 @@ from django.test import TestCase
 
 from georiva.core.build_discipline import BuildFacts
 from georiva.core.models import Asset, Unit, Variable
-from georiva.core.publishing import MarkerOrderingError
+from georiva.core.publishing import MarkerOrderingError, PublicationSink
 from georiva.harvest.testing import LocalStore, StoreArray, StoreVariable
 from georiva.ingestion.models import RunIngestion
 from georiva.organisations.testing import DEFAULT_TEST_ORG_SLUG, make_organisation
@@ -502,6 +502,28 @@ class RetentionTests(PublishTestCase):
 
         self.assertTrue(sink.exists("other-org.ecmwf-ifs/1/abc/data"))
         self.assertTrue(sink.exists("jsonformat.json"))
+
+    def test_a_publish_stands_when_its_old_versions_cannot_be_listed(self):
+        """Its markers are out and the reader is loading it: failing it there
+        would announce a failure over a good publish. Retention runs daily too."""
+        listing = patch.object(PublicationSink, "children", side_effect=OSError("storage went away"))
+
+        with listing, self.assertLogs(publisher.logger, "WARNING"):
+            result = publish(self.publication)
+
+        self.assertEqual(result["pruned"], 0)
+        self.assertEqual(self.reread().status, FortiPublication.Status.READY)
+        self.assertEqual(self.reread().published_version, result["version"])
+
+    def test_the_daily_pass_logs_a_listing_that_failed(self):
+        self._publish_versions(1)
+
+        with patch.object(PublicationSink, "children", side_effect=OSError("storage went away")):
+            tasks.prune_forti_publications.run()
+
+        pass_ = self.reread().build_logs.get(kind="gc")
+        self.assertEqual(pass_.outcome, "failure")
+        self.assertIn("storage went away", pass_.error)
 
     def test_a_pruned_version_takes_its_own_manifest_with_it(self):
         """``complete.json`` is a completion marker, and a version directory that

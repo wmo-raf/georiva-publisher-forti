@@ -18,6 +18,8 @@ import time
 
 import numpy as np
 from django.db import transaction
+from django.db.models import F, IntegerField, Value
+from django.db.models.functions import Greatest
 
 from georiva.core import values
 from georiva.core.build_discipline import BuildFacts
@@ -89,6 +91,9 @@ def publish(publication, facts: BuildFacts | None = None) -> dict:
 
     facts.expect(*PHASES)
     facts.phase("plan")
+    # Before the plan, so that an edit landing between the two reads as one made
+    # during the publish: a republish too many, never one too few.
+    generation_before = _stored_generation(publication)
     publish_plan = plan(publication)
     facts["version"] = publish_plan.version
     facts["step_count"] = publish_plan.step_count
@@ -127,14 +132,14 @@ def publish(publication, facts: BuildFacts | None = None) -> dict:
         require_staged=[staged["witness"]],
     )
 
-    pruned = prune(publication, keep=RUNS_KEPT)
+    pruned = _prune_after_publish(publication)
     facts["versions_pruned"] = pruned
 
     # The row and the event commit together or not at all (ADR 0030 in core):
     # an event without ``mark_ready`` claims a version the row does not, and a
     # ``mark_ready`` without the event is a publish nobody can trace.
     with transaction.atomic(), ensure_context(actor=ACTOR, organisation_id=publication.organisation.pk):
-        publication.mark_ready(
+        settled = publication.mark_ready(
             input_fingerprint=publish_plan.fingerprint,
             grid_id=grid.identifier,
             point_count=grid.point_count,
@@ -144,12 +149,29 @@ def publish(publication, facts: BuildFacts | None = None) -> dict:
             # reading 4 while its stamp ends 00 is a row whose next hand-raise to 5
             # names bytes that were never written. The plan is the authority here —
             # it is the value the stamp on the bucket was built from.
-            generation=publish_plan.generation,
+            #
+            # Plus whatever an edit raised it by while this ran: those bytes were
+            # not read here, and republished under this version they would never
+            # be loaded.
+            generation=Greatest(
+                F("generation") - generation_before + publish_plan.generation,
+                Value(publish_plan.generation),
+                output_field=IntegerField(),
+            ),
             published_version=publish_plan.version,
             published_reference_time=publish_plan.reference_time,
             published_step_count=publish_plan.step_count,
             published_parameters=[parameter.name for parameter in publish_plan.parameters],
         )
+        # False, not falsy: a core from before georiva#1081 returns None, having
+        # settled the row whoever held it.
+        if settled is False:
+            logger.warning(
+                "%s: wrote version %d after losing its claim — leaving the publication to its replacement",
+                publication.area_key,
+                publish_plan.version,
+            )
+            return {"skipped": True, "lost_claim": True, "version": publish_plan.version}
         _record_written(publication, publish_plan, grid, facts)
 
     # The config, last, and inline. It advertises this area and its parameters,
@@ -183,6 +205,26 @@ def publish(publication, facts: BuildFacts | None = None) -> dict:
         "steps": publish_plan.step_count,
         "pruned": pruned,
     }
+
+
+def _stored_generation(publication) -> int:
+    """The generation the database holds now, whatever run it was raised against."""
+    return FortiPublication.objects.values_list("generation", flat=True).get(pk=publication.pk)
+
+
+def _prune_after_publish(publication) -> int:
+    """Retention, without letting it fail a good publish.
+
+    The markers are out and a reader is already loading the version. Failing
+    here — a listing the bucket did not answer raises (georiva#1081) — would
+    announce a failure over it and publish it all again. The next publish and
+    the daily pass prune what this one left.
+    """
+    try:
+        return prune(publication, keep=RUNS_KEPT)
+    except Exception:
+        logger.warning("%s: published, but its old versions were not pruned", publication.area_key, exc_info=True)
+        return 0
 
 
 def _record_written(publication, publish_plan, grid, facts: BuildFacts) -> None:

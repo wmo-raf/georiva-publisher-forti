@@ -132,9 +132,9 @@ which the save would only refuse; and the offer is absent when it would fill not
 Changing a mapping **raises the generation and marks the publication stale**, so
 the next publish outranks the last and the sweep picks it up within five minutes
 rather than at the next run. Saving a row that did not change counts for
-nothing. An edit made while a build is already in flight is the exception — that
-build finishes under the old mapping, and the correction lands at the next run
-instead. Deleting a variable a publication maps is refused
+nothing. An edit made while a build is already in flight waits for that build,
+which finishes under the old mapping; the sweep then publishes the correction. (On
+a core without georiva#1081 it lands at the next run instead.) Deleting a variable a publication maps is refused
 by the database; `variable.forti_slots` answers which publications read it.
 
 See `adr/0004-the-variable-mapping-is-data.md` and

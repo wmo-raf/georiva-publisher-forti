@@ -77,8 +77,11 @@ def publish_forti_area(self, publication_id: int, claim: str = "") -> None:
             publish(publication, facts)
     except Exception as exc:
         logger.exception("publish_forti_area: failed for %s", publication.area_key)
-        publication.mark_failed(str(exc))
-        record_failed(publication, str(exc), facts.attempt_pk if facts is not None else None)
+        # False when the publish lost its claim: the publication is its
+        # replacement's, and has not failed. A core from before georiva#1081
+        # returns None.
+        if publication.mark_failed(str(exc)) is not False:
+            record_failed(publication, str(exc), facts.attempt_pk if facts is not None else None)
 
 
 def dispatch_publish(publication_id: int, claimed_by: str = "signal", force: bool = False) -> bool:

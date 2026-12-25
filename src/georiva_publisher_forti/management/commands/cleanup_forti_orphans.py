@@ -90,7 +90,10 @@ class Command(BaseCommand):
             for publication in FortiPublication.objects.select_related("collection__catalog__organisation")
         }
 
-        on_bucket = self._area_keys(sink)
+        try:
+            on_bucket = self._area_keys(sink)
+        except Exception as exc:
+            raise CommandError(f"Could not list {sink.root} ({exc}). Nothing was deleted.") from exc
         if not on_bucket:
             self.stdout.write(f"Nothing under {sink.root} looks like an area key.")
             return

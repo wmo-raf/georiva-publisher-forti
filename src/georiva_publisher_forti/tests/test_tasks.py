@@ -185,9 +185,10 @@ class RunSignalTests(TestCase):
         )
 
     def test_a_reopen_arriving_mid_build_does_not_disturb_the_running_build(self):
-        """mark_stale deliberately does not touch a BUILDING row — dropping a
-        live claim is how two publishes end up writing one area. The reopen is
-        picked up when the run closes again, which is what a reopened run does."""
+        """mark_stale leaves a BUILDING row its status and its claim — dropping a
+        live claim is how two publishes end up writing one area. Core notes the
+        reopen on the row instead, and the sweep publishes again once the build
+        has settled (``test_lost_claims``)."""
         from georiva.ingestion.models import RunIngestion
 
         from .factories import REFERENCE_TIME
