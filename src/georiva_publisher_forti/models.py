@@ -699,13 +699,12 @@ class FortiPublication(BuildDisciplinedModel):
         makes there *be* a next publish before the next run closes, which for a
         twice-daily model is up to twelve hours away.
 
-        ``mark_stale`` is a no-op on a row that is **building**, deliberately —
-        overwriting BUILDING would drop a live claim. An edit landing inside
-        that window is therefore published at the next run rather than within
-        five minutes: the build in flight finishes under the old mapping and
-        marks itself ready. Nothing is served wrong that was not already being
-        served wrong, and the generation is already raised, so the correction
-        cannot be lost — only delayed.
+        ``mark_stale`` leaves a row that is **building** BUILDING — overwriting
+        it would drop a live claim — but notes the change on it. The build in
+        flight finishes under the old mapping, keeps the generation raised here
+        and settles the row STALE, so the next sweep publishes the correction.
+        A core from before georiva#1081 notes nothing: there the row settles
+        READY and the correction waits for the next run.
 
         Incremented with ``F()`` rather than from this instance: the build
         discipline writes every transition with a queryset ``update()``, so an

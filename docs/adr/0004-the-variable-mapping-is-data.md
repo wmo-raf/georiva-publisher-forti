@@ -165,6 +165,10 @@ the generation is already raised. Closing that window means making `mark_ready`
 conditional on the generation the plan was built from, which is a change to
 core's build discipline and is not this ticket's.
 
+*Since georiva#1081* `mark_stale` notes the change on a BUILDING row, which then
+settles STALE rather than READY, and the publish keeps the generation the edit
+raised: the sweep republishes the correction within five minutes of that build.
+
 **The mapping model declares its tenancy** as
 `publication__collection__catalog__organisation`, as both its siblings in that
 file do. A model that declares nothing cannot be scoped and raises (ADR 0011),

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### A change made during a publish is not lost, and a lost publish says nothing
+
+With a core that has the georiva#1081 fixes:
+
+- a run reopened, or a mapping edited, while a publish is running is published
+  again by the next sweep, rather than waiting for the next run;
+- a publish that was taken for dead and replaced no longer records itself as
+  written or failed, nor refreshes the serving config.
+
+With any core, a mapping edited during a publish keeps its raised republish
+counter, so the correction goes out under a version the reader will load. A
+publish no longer fails because its old versions could not be listed or deleted
+afterwards; the daily pass removes them. `cleanup_forti_orphans` stops with a
+message when the bucket cannot be listed.
+
 ### A moved grid is watched on its file, not its item
 
 An item can now hold files on several grids (core #1074), and then says no size

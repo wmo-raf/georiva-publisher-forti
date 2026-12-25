@@ -21,11 +21,12 @@ operator and a state nothing reports:
 """
 
 from io import StringIO
+from unittest.mock import patch
 
 from django.core.management import CommandError, call_command
 from django.test import TestCase
 
-from georiva.core.publishing import CompletionMarker
+from georiva.core.publishing import CompletionMarker, PublicationSink
 from georiva.organisations.testing import DEFAULT_TEST_ORG_SLUG
 from georiva_publisher_forti import config, models
 from georiva_publisher_forti.models import FortiPublication
@@ -399,4 +400,18 @@ class CleanupOrphanTests(TemporarySinkMixin, TestCase):
             run("cleanup_forti_orphans", apply=True)
 
         self.assertIn("not there", str(raised.exception))
+        self.assertIn(f"latest/{ORG}.kenya", self.keys())
+
+    def test_a_bucket_that_cannot_be_listed_stops_the_pass(self):
+        """A bucket that did not answer is not an empty one (georiva#1081)."""
+        self.stage_area(f"{ORG}.kenya")
+        self.advertise(f"{ORG}.ecmwf-ifs")
+
+        with (
+            patch.object(PublicationSink, "list_keys", side_effect=OSError("storage went away")),
+            self.assertRaises(CommandError) as raised,
+        ):
+            run("cleanup_forti_orphans", apply=True)
+
+        self.assertIn("storage went away", str(raised.exception))
         self.assertIn(f"latest/{ORG}.kenya", self.keys())
