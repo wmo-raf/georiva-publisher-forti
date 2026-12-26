@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
 
 ### A change made during a publish is not lost, and a lost publish says nothing
 
