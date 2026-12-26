@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2
+
+The compose file states the plugin's version again. In 0.7.1 it still said 0.7.0,
+so the plugin reported a mismatch that downloading the file again did not clear.
+Use this in place of 0.7.1.
+
 ## 0.7.1
 
 ### A change made during a publish is not lost, and a lost publish says nothing
