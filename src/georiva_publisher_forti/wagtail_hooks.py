@@ -74,10 +74,13 @@ through ``OrgScopedViewSetMixin``, the hand-written ones through
 ``get_org_object_or_404`` — so a foreign pk is a 404 before anything is built.
 """
 
+import json
 import logging
 from dataclasses import dataclass
 
 from django.contrib import messages
+from django.db.models import Q
+from django.forms import Select
 from django.forms.models import ModelChoiceIterator
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
@@ -97,6 +100,7 @@ from wagtail.snippets.views.snippets import CreateView, EditView, IndexView, Ins
 
 from georiva.core.build_discipline.states import BUILD_STATES, BuildState, build_state
 from georiva.core.menus import INSTANCE_MENU_HOOK, PUBLICATIONS_MENU_HOOK
+from georiva.core.models import Collection
 from georiva.core.views.badges import Badge
 from georiva.core.views.cards import CardListingMixin, CardRow, ChipGroup, ChipOption, SortOption
 from georiva.organisations.access import get_org_object_or_404
@@ -110,8 +114,8 @@ from .models import FortiPublication, FortiPublicationBuildLog
 logger = logging.getLogger(__name__)
 
 
-class ForecastCollectionsOnly(ModelChoiceIterator):
-    """The forecast collections of whatever queryset the field ends up with.
+class PublishableCollections(ModelChoiceIterator):
+    """The forecast collections, internal ones apart, of whatever queryset the field ends up with.
 
     The **offered** rows, not the **accepted** ones, and the distinction is the
     whole design. Narrowing the field's queryset would have been shorter and
@@ -131,15 +135,43 @@ class ForecastCollectionsOnly(ModelChoiceIterator):
     a fresh one each time its queryset is assigned: ``scope_form_fields`` runs
     after this mixin and reassigns it, and the rebuilt iterator then filters the
     organisation's rows rather than the instance's.
+
+    The collection a publication is already of stays listed whatever has become
+    of it since: left out, the page would show none chosen.
     """
 
     def __init__(self, field):
         super().__init__(field)
-        self.queryset = self.queryset.filter(is_forecast=True)
+        publishable = Q(is_forecast=True) & ~Q(visibility=Collection.Visibility.INTERNAL)
+        self.queryset = self.queryset.filter(publishable | Q(pk=field.already))
 
 
-class ForecastCollectionsOnlyMixin:
-    """Offers the collection chooser only what this plugin can actually publish.
+class VisibilitySelect(Select):
+    """Lists Public only while the collection chosen is public itself.
+
+    A publication may not be more open than its collection. Wagtail's ``w-rules``
+    controller hides the choice as the collection changes; it is still posted if
+    it was chosen first, and then :meth:`FortiPublication.clean` says why not.
+    """
+
+    #: The form's collection field, read when the page is drawn: the active
+    #: organisation's rows are all it holds by then.
+    collection = None
+    #: The collection of a publication that is Public already, whose own value stays listed.
+    already = None
+
+    def create_option(self, name, value, *args, **kwargs):
+        option = super().create_option(name, value, *args, **kwargs)
+        if value == FortiPublication.Visibility.PUBLIC and self.collection is not None:
+            public = Q(visibility=Collection.Visibility.PUBLIC) | Q(pk=self.already)
+            open_to_all = self.collection.queryset.filter(public).values_list("pk", flat=True)
+            rule = {"collection": ["", *(str(pk) for pk in open_to_all)]}
+            option["attrs"] |= {"data-w-rules-target": "show", "data-w-rules": json.dumps(rule)}
+        return option
+
+
+class PublishableCollectionsMixin:
+    """Offers the choosers only what this plugin can actually publish.
 
     The widget half of the forecast rule; :meth:`FortiPublication.clean` is the
     other half, and neither is sufficient alone. A filtered dropdown is a hint an
@@ -151,10 +183,15 @@ class ForecastCollectionsOnlyMixin:
     def get_form(self, *args, **kwargs):
         form = super().get_form(*args, **kwargs)
         field = form.fields["collection"]
-        field.iterator = ForecastCollectionsOnly
+        field.already = form.instance.collection_id
+        field.iterator = PublishableCollections
         # The widget is still holding the iterator built with the field, so the
         # new class governs nothing until the choices are rebuilt through it.
         field.widget.choices = field.choices
+        visibility = form.fields["visibility"].widget
+        visibility.collection = field
+        if form.instance.visibility == FortiPublication.Visibility.PUBLIC:
+            visibility.already = form.instance.collection_id
         return form
 
 
@@ -376,7 +413,7 @@ class FortiPublicationIndexView(CardListingMixin, IndexView):
         return context
 
 
-class FortiPublicationCreateView(ForecastCollectionsOnlyMixin, CreateView):
+class FortiPublicationCreateView(PublishableCollectionsMixin, CreateView):
     def get_success_url(self):
         """Straight to the mapping page, not the listing.
 
@@ -388,7 +425,7 @@ class FortiPublicationCreateView(ForecastCollectionsOnlyMixin, CreateView):
         return reverse("forti_publication_mapping", args=[self.object.pk])
 
 
-class FortiPublicationEditView(ForecastCollectionsOnlyMixin, EditView):
+class FortiPublicationEditView(PublishableCollectionsMixin, EditView):
     def get_success_url(self):
         """Back to the inspect page, where the consequence of the edit shows."""
         return inspect_url(self.object)
@@ -432,11 +469,13 @@ class FortiPublicationViewSet(OrgScopedViewSetMixin, SnippetViewSet):
                 [
                     FieldPanel("collection"),
                     FieldPanel("slug"),
-                    FieldPanel("visibility"),
+                    FieldPanel("visibility", widget=VisibilitySelect),
                     FieldPanel("is_enabled"),
                 ],
                 heading="Forecast",
                 help_text="Which collection to publish, and what to call it in the Forti app.",
+                # Which visibilities are listed follows the collection.
+                attrs={"data-controller": "w-rules", "data-action": "change->w-rules#resolve"},
             ),
             AreaPanel(
                 heading="Area",

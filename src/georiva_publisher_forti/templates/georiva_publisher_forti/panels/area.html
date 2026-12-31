@@ -153,12 +153,18 @@
                 Object.keys(panes).forEach(function (k) { panes[k].hidden = k !== next; });
                 clearError();
             };
+            // What is on screen is what is saved: going back to a way that still
+            // shows its pick writes that pick again, over whatever another way
+            // wrote since. Choosing the boundary is the pick: there is only one.
+            const choose = function (next) {
+                setMode(next);
+                if (next === 'boundary' && boundary) { writeExact(boundary.bbox); }
+                if (next === 'country' && picked.country) { write(countries[countrySelect.value].bbox); }
+                if (next === 'item' && picked.item) { write(items[itemSelect.value].bbox); }
+            };
             modeBox.addEventListener('click', function (ev) {
                 const b = ev.target.closest('button[data-mode]');
-                if (!b) { return; }
-                setMode(b.dataset.mode);
-                // Choosing it is the pick: there is only one box to choose.
-                if (b.dataset.mode === 'boundary' && boundary) { writeExact(boundary.bbox); }
+                if (b) { choose(b.dataset.mode); }
             });
 
             // Country: a plain select; typing a name jumps to it.
@@ -173,24 +179,29 @@
 
             // Item: the list belongs to the collection; changing it clears the pick.
             const collection = document.getElementById('id_collection');
+            let loads = 0;
             const load = async function () {
+                const latest = ++loads;
                 itemSelect.length = 1;
                 items = [];
                 boundary = null;
                 picked.item = false;
                 boundaryButton.hidden = true;
-                if (mode === 'boundary') { setMode('country'); }
+                if (mode === 'boundary') { choose('country'); }
                 if (!collection || !collection.value) {
                     itemSelect.disabled = true;
                     itemSelect.options[0].textContent = '— choose a collection first —';
                     return;
                 }
+                let body = {items: []};
                 try {
                     const r = await fetch(itemsUrl + '?collection=' + encodeURIComponent(collection.value), {credentials: 'same-origin'});
-                    const body = await r.json();
-                    items = body.items;
-                    boundary = body.boundary || null;
-                } catch (err) { items = []; boundary = null; }
+                    body = await r.json();
+                } catch (err) { /* None to choose from. */ }
+                // Another collection was chosen since: its own answer is on the way.
+                if (latest !== loads) { return; }
+                items = body.items || [];
+                boundary = body.boundary || null;
                 boundaryButton.hidden = !boundary;
                 if (boundary) { boundaryName.textContent = boundary.label; }
                 itemSelect.disabled = !items.length;
