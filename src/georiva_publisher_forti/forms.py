@@ -47,6 +47,7 @@ case auto-match cannot answer is answered on the page that knows which
 collection it is asking about.
 """
 
+import json
 from dataclasses import dataclass
 
 from django import forms
@@ -55,7 +56,7 @@ from wagtail.admin.forms import WagtailAdminModelForm
 
 from georiva.core.models import Variable
 
-from . import mapping, moved_grid
+from . import mapping, moved_grid, units
 from . import parameters as params
 from .area import AREA_FIELDS, locked_extent_error
 from .models import FortiVariableMapping
@@ -65,6 +66,9 @@ from .prose import listed
 #: cosmetic: it is what lets the page, the tests and :func:`field_name` agree on
 #: which fields are the mapping without enumerating them.
 SLOT_FIELD_PREFIX = "slot_"
+
+#: Prefix of the fields saying which way a quantity is given (:class:`~.parameters.Alternative`).
+WAY_FIELD_PREFIX = "way_"
 
 #: The tick-box that turns a warning into a decision. Not a model field and not
 #: stored: what is acknowledged is *these* warnings at *this* submit, and a
@@ -134,6 +138,20 @@ def field_name(slot_key: str) -> str:
     return f"{SLOT_FIELD_PREFIX}{slot_key}"
 
 
+def way_field_name(alternative: params.Alternative) -> str:
+    """The form field saying which way an alternative is given. Its value is the way's position."""
+    return f"{WAY_FIELD_PREFIX}{alternative.name}"
+
+
+def left_out_message(count: int, unit: str) -> str:
+    """How many variables a row does not offer, and why, or nothing when it offers them all."""
+    if not count:
+        return ""
+    if count == 1:
+        return f"1 variable left out: its unit cannot be read as {unit}."
+    return f"{count} variables left out: their units cannot be read as {unit}."
+
+
 class SlotChoiceField(forms.ModelChoiceField):
     """A chooser over one collection's variables, named the way a slot is.
 
@@ -160,6 +178,12 @@ class Row:
     #: Whether a gap in the quantity this slot is one way of giving (wind)
     #: names this row as not set.
     named_by_a_gap: bool = False
+    #: How many of the collection's variables the chooser leaves out, in words.
+    left_out: str = ""
+    #: The choice of way, on the first row of a quantity given one way out of several.
+    way: forms.BoundField | None = None
+    #: When this row shows, as rules for Wagtail's ``w-rules`` controller. Blank: always.
+    shown_when: str = ""
 
     @property
     def incomplete(self) -> bool:
@@ -340,7 +364,9 @@ class VariableMappingFormBase(forms.Form):
         #: submitted: reading a warned mapping is not changing it.
         self._remapping = False
 
-        variables = publication.collection.variables.order_by("slug")
+        variables = publication.collection.variables.select_related("source_unit").order_by("slug")
+        #: How many variables each slot's chooser leaves out.
+        self._left_out = {}
         stored = publication.mapped_variables()
         for slot in params.SLOTS:
             field = self.fields[field_name(slot.key)]
@@ -356,11 +382,51 @@ class VariableMappingFormBase(forms.Form):
             field.help_text = ", ".join(slot.feeds)
             variable = stored.get(slot.key)
             self.initial[field_name(slot.key)] = variable.pk if variable else None
+            self._offer_what_fits(slot, field, variables)
 
         #: The blank rows the slug match can fill, as stored, or ``None``.
         self.offer = self._offer(stored, variables)
         if self.offer is not None and self.is_bound and TAKE_OFFER_FIELD in self.data:
             self.data = self._with_offer_taken(self.data)
+        for alternative in params.ALTERNATIVES:
+            self.initial[way_field_name(alternative)] = self._way_in_use(alternative, stored)
+
+    def _offer_what_fits(self, slot, field, variables) -> None:
+        """List only the variables whose values can be read in the slot's unit.
+
+        The *list* and not the queryset, which still validates against the whole
+        collection: a variable posted anyway is refused by the model, in the
+        sentence that says what is wrong with it, rather than as an invalid
+        choice. What the row holds is listed whatever its unit, or the page
+        would show a filled row as blank.
+        """
+        name = field_name(slot.key)
+        held = {str(self.initial[name] or "")}
+        if self.is_bound:
+            held.add(self.data.get(name, ""))
+        listed_here = [
+            variable
+            for variable in variables
+            if str(variable.pk) in held or units.refusal(variable, slot.units) is None
+        ]
+        self._left_out[slot.key] = len(variables) - len(listed_here)
+        field.choices = [("", EMPTY_LABEL)] + [
+            (variable.pk, field.label_from_instance(variable)) for variable in listed_here
+        ]
+
+    def _way_in_use(self, alternative, stored: dict) -> str | None:
+        """The way the page opens on: the one filled, else the one on offer, else the first.
+
+        ``None`` for a mix of two ways. No way is chosen then, so every row
+        shows, and nothing is cleared until somebody says which way is meant.
+        """
+        filled = {key for key, variable in stored.items() if variable is not None}
+        offered = set(self.offer.variables) if self.offer else set()
+        for keys in (filled, offered):
+            touched = [index for index, way in enumerate(alternative.ways) if keys.intersection(way.keys)]
+            if touched:
+                return str(touched[0]) if len(touched) == 1 else None
+        return "0"
 
     def _offer(self, stored: dict, variables):
         """The slug match, less any match the save would refuse.
@@ -394,17 +460,42 @@ class VariableMappingFormBase(forms.Form):
         offered at all.
         """
         data = data.copy()
-        for key, variable in self.offer.variables.items():
+        offered = dict(self.offer.variables)
+        for alternative in params.ALTERNATIVES:
+            self._settle_offered_way(alternative, offered, data)
+        for key, variable in offered.items():
             name = field_name(key)
             if not data.get(name):
                 data[name] = str(variable.pk)
         return data
 
+    @staticmethod
+    def _settle_offered_way(alternative, offered: dict, data) -> None:
+        """Make the posted way and the offer agree about one quantity.
+
+        The way posted wins if any of its rows is filled, being the newer
+        decision, and the offer's rows of the other way are dropped. Otherwise
+        the offer brings its own way with it, or what it fills would be cleared
+        as belonging to the way not chosen.
+        """
+        name = way_field_name(alternative)
+        posted = data.get(name)
+        ways = {str(index): way for index, way in enumerate(alternative.ways)}
+        offering = next((index for index, way in ways.items() if any(key in offered for key in way.keys)), None)
+        if posted not in ways or offering is None or offering == posted:
+            return
+        if any(data.get(field_name(key)) for key in ways[posted].keys):
+            for key in ways[offering].keys:
+                offered.pop(key, None)
+        else:
+            data[name] = offering
+
     # -- what the page reads -------------------------------------------------
 
     @staticmethod
     def mapping_field_names() -> list[str]:
-        return [field_name(slot.key) for slot in params.SLOTS] + [ACKNOWLEDGE_FIELD]
+        ways = [way_field_name(alternative) for alternative in params.ALTERNATIVES]
+        return [field_name(slot.key) for slot in params.SLOTS] + ways + [ACKNOWLEDGE_FIELD]
 
     def mapping_rows(self) -> tuple[Row, ...]:
         """Every slot, in vocabulary order, with whatever is said about it.
@@ -421,9 +512,24 @@ class VariableMappingFormBase(forms.Form):
                 field=self[field_name(slot.key)],
                 concerns=tuple(concern for concern in raised if concern.slot == slot.key),
                 named_by_a_gap=slot.key in missing,
+                left_out=left_out_message(self._left_out[slot.key], slot.units),
+                **self._way_of(slot.key),
             )
             for slot in params.SLOTS
         )
+
+    def _way_of(self, slot_key: str) -> dict:
+        """What :class:`Row` says about a slot belonging to one way out of several."""
+        for alternative in params.ALTERNATIVES:
+            name = way_field_name(alternative)
+            for index, way in enumerate(alternative.ways):
+                if slot_key in way.keys:
+                    return {
+                        "way": self[name] if slot_key == alternative.keys[0] else None,
+                        # This way chosen, or none: an empty list matches a field that posts nothing.
+                        "shown_when": json.dumps([["", "any"], [name, [str(index)]], [name, []]]),
+                    }
+        return {}
 
     def mapping_gaps(self) -> tuple[params.Gap, ...]:
         """What stops wind resolving, as the mapping currently stands.
@@ -471,6 +577,7 @@ class VariableMappingFormBase(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
+        self._clear_ways_not_chosen(cleaned)
 
         posted = {}
         for slot in params.SLOTS:
@@ -487,6 +594,24 @@ class VariableMappingFormBase(forms.Form):
             self.add_error(ACKNOWLEDGE_FIELD, ACKNOWLEDGEMENT_REQUIRED)
 
         return cleaned
+
+    def _clear_ways_not_chosen(self, cleaned: dict) -> None:
+        """Blank the slots of every way but the chosen one, and forget what was wrong with them.
+
+        Their rows are out of sight, so a value left there would make a mix, and
+        a refusal would be about a field nobody can see. Only what is *cleaned*
+        changes: a page shown again after a refusal still holds what was posted.
+        """
+        for alternative in params.ALTERNATIVES:
+            chosen = cleaned.get(way_field_name(alternative))
+            if not chosen:
+                continue
+            for index, way in enumerate(alternative.ways):
+                if str(index) == chosen:
+                    continue
+                for key in way.keys:
+                    cleaned[field_name(key)] = None
+                    self._errors.pop(field_name(key), None)
 
     def _moves_a_slot(self, posted: dict) -> bool:
         """Whether this submit changes what fills any slot.
@@ -564,6 +689,13 @@ def _mapping_fields() -> dict:
         )
         for slot in params.SLOTS
     }
+    for alternative in params.ALTERNATIVES:
+        fields[way_field_name(alternative)] = forms.ChoiceField(
+            choices=[(str(index), way.label.capitalize()) for index, way in enumerate(alternative.ways)],
+            required=False,
+            label=f"{alternative.name.capitalize()} is given as",
+            widget=forms.RadioSelect,
+        )
     fields[ACKNOWLEDGE_FIELD] = forms.BooleanField(required=False, label=ACKNOWLEDGEMENT_LABEL)
     return fields
 

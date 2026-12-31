@@ -524,6 +524,7 @@ class ListingTests(ServingTestCase):
 
         self.assertEqual(entry["model"], "ecmwf-ifs")
         self.assertEqual(entry["title"], "ECMWF IFS")
+        self.assertEqual((entry["catalog"], entry["collection"]), ("ecmwf-ifs-surface", "ifs-surface"))
         self.assertEqual(entry["visibility"], "public")
         self.assertEqual(entry["bbox"], [32.0, 4.0, 33.25, 5.25])
         self.assertTrue(entry["reference_time"].startswith("2026-09-02T12:00:00"))
@@ -553,7 +554,7 @@ class ListingTests(ServingTestCase):
 
         self.assertEqual(
             set(entry),
-            {"model", "title", "visibility", "bbox", "reference_time", "parameters"},
+            {"model", "title", "catalog", "collection", "visibility", "bbox", "reference_time", "parameters"},
         )
 
 

@@ -29,6 +29,8 @@ a test suite that asserted the two checks while letting the page imply a third
 would be holding the feature to the wrong claim.
 """
 
+import json
+
 from django.test import TestCase
 from django.urls import reverse
 
@@ -359,6 +361,150 @@ class UnitRefusalTests(MappingEditorMixin, TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.stored("2d"), variable)
+
+
+class WhatEachRowOffersTests(MappingEditorMixin, TestCase):
+    """A row lists the variables its unit can be read from, and owns up to the rest."""
+
+    def offered(self, form, slot):
+        return {value for value, _label in form.fields[forms.field_name(slot)].choices if value}
+
+    def rows(self):
+        return {row.slot.key: row for row in self.client.get(self.url).context["rows"]}
+
+    def test_only_variables_the_unit_can_be_read_from_are_listed(self):
+        form = self.client.get(self.url).context["form"]
+
+        self.assertEqual(self.offered(form, "2t"), {self.variable("2t").pk, self.variable("2d").pk})
+        self.assertEqual(self.offered(form, "msl"), {self.variable("msl").pk})
+
+    def test_a_row_says_how_many_it_left_out(self):
+        self.assertEqual(self.rows()["2t"].left_out, "6 variables left out: their units cannot be read as degC.")
+        self.assertContains(self.client.get(self.url), "7 variables left out: their units cannot be read as hPa.")
+
+    def test_one_left_out_is_said_in_the_singular(self):
+        self.assertIn("1 variable left out: its unit", forms.left_out_message(1, "hPa"))
+        self.assertEqual(forms.left_out_message(0, "hPa"), "")
+
+    def test_what_a_row_holds_is_listed_whatever_its_unit(self):
+        """Its unit was corrected after it was mapped: the row still says what it holds."""
+        restate_source_unit(self.variable("2t"), "hPa")
+
+        form = self.client.get(self.url).context["form"]
+
+        self.assertIn(self.variable("2t").pk, self.offered(form, "2t"))
+        self.assertNotIn(self.variable("2t").pk, self.offered(form, "2d"))
+
+    def test_a_refused_choice_is_still_shown_on_the_page_refusing_it(self):
+        form = self.remap("2t", self.variable("msl")).context["form"]
+
+        self.assertIn(self.variable("msl").pk, self.offered(form, "2t"))
+
+
+class WindWayTests(MappingEditorMixin, TestCase):
+    """Wind is given one way, and only that way's rows are asked for."""
+
+    SPEED, COMPONENTS = "0", "1"
+    WAY = forms.way_field_name(params.WIND)
+
+    def way(self):
+        return self.client.get(self.url).context["form"][self.WAY].value()
+
+    def fill(self, **slots):
+        for slot, variable in slots.items():
+            self.publication.variable_mappings.filter(slot=slot).update(variable=variable)
+
+    def give_components(self):
+        """Wind as u and v, in place of speed and direction."""
+        add_wind_components(self.collection)
+        self.fill(
+            wind_speed_10m=None,
+            wind_dir_10m=None,
+            **{"10u": self.variable("10u"), "10v": self.variable("10v")},
+        )
+
+    def only_components(self):
+        """A collection holding wind as u and v alone, with no wind row filled."""
+        self.fill(wind_speed_10m=None, wind_dir_10m=None)
+        add_wind_components(self.collection, drop_speed_and_direction=True)
+
+    def test_the_page_opens_on_the_way_already_filled(self):
+        self.assertEqual(self.way(), self.SPEED)
+        self.give_components()
+        self.assertEqual(self.way(), self.COMPONENTS)
+
+    def test_with_neither_filled_it_opens_on_speed_and_direction(self):
+        self.fill(wind_speed_10m=None, wind_dir_10m=None)
+        self.collection.variables.filter(slug__in=("wind_speed_10m", "wind_dir_10m")).delete()
+        self.assertEqual(self.way(), self.SPEED)
+
+    def test_with_neither_filled_it_opens_on_the_way_the_match_offers(self):
+        """The offer names 10u and 10v: those are the rows that have to be in view."""
+        self.only_components()
+        self.assertEqual(self.way(), self.COMPONENTS)
+
+    def test_a_mix_opens_on_neither_so_every_row_shows(self):
+        add_wind_components(self.collection)
+        self.fill(**{"10u": self.variable("10u")})
+        self.assertIsNone(self.way())
+
+    def test_each_wind_row_shows_for_its_own_way_or_for_none(self):
+        rows = {row.slot.key: row for row in self.client.get(self.url).context["rows"]}
+
+        self.assertEqual(json.loads(rows["10v"].shown_when), [["", "any"], [self.WAY, ["1"]], [self.WAY, []]])
+        self.assertEqual(rows["2t"].shown_when, "")
+        self.assertEqual([key for key, row in rows.items() if row.way is not None], ["wind_speed_10m"])
+
+    def test_the_way_not_chosen_is_cleared(self):
+        add_wind_components(self.collection)
+
+        response = self.post(
+            **{
+                self.WAY: self.COMPONENTS,
+                forms.field_name("10u"): self.variable("10u").pk,
+                forms.field_name("10v"): self.variable("10v").pk,
+            }
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.stored("10u"), self.variable("10u"))
+        self.assertIsNone(self.stored("wind_speed_10m"))
+        self.assertIsNone(self.stored("wind_dir_10m"))
+
+    def test_a_fault_in_a_row_out_of_sight_does_not_stop_the_save(self):
+        response = self.post(**{self.WAY: self.SPEED, forms.field_name("10u"): self.variable("msl").pk})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(self.stored("10u"))
+
+    def test_a_refused_save_keeps_what_was_posted_out_of_sight(self):
+        """So that choosing the other way again, before anything is saved, loses nothing."""
+        response = self.remap("2t", self.variable("msl"), **{self.WAY: self.COMPONENTS})
+
+        form = response.context["form"]
+        self.assertEqual(str(form[forms.field_name("wind_speed_10m")].value()), str(self.variable("wind_speed_10m").pk))
+        self.assertEqual(self.stored("wind_speed_10m"), self.variable("wind_speed_10m"))
+
+    def test_taking_the_offer_brings_its_way_with_it(self):
+        self.only_components()
+
+        response = self.post(**{self.WAY: self.SPEED, forms.TAKE_OFFER_FIELD: "1"})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.stored("10u"), self.variable("10u"))
+        self.assertEqual(self.stored("10v"), self.variable("10v"))
+
+    def test_taking_the_offer_leaves_a_way_filled_on_the_page_alone(self):
+        self.only_components()
+        gust = self.variable("10fg")
+
+        self.post(
+            acknowledge=True,
+            **{self.WAY: self.SPEED, forms.field_name("wind_speed_10m"): gust.pk, forms.TAKE_OFFER_FIELD: "1"},
+        )
+
+        self.assertEqual(self.stored("wind_speed_10m"), gust)
+        self.assertIsNone(self.stored("10u"))
 
 
 class WarningTests(MappingEditorMixin, TestCase):

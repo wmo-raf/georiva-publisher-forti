@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### The mapping page shows what fits
+
+- Each row lists only the variables whose unit it can use, and says how many it
+  left out. What a row already holds is always listed.
+- "Wind is given as" shows the two rows of the way chosen: speed and direction,
+  or u and v. The other two are cleared on save. A publication holding some of
+  each shows all four until one is chosen.
+
+### The model list says which data a model is made from
+
+`GET /api/forecast/` gives each model's `catalog` and `collection`, by slug. A
+model is still listed only to a caller who may see its collection.
+
 ## 0.7.2
 
 The compose file states the plugin's version again. In 0.7.1 it still said 0.7.0,

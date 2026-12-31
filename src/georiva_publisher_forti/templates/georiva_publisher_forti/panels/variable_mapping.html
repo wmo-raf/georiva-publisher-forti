@@ -76,6 +76,22 @@
         max-width: 24em;
     }
 
+    .fm-way th {
+        font-weight: 600;
+    }
+
+    .fm-way [role="radiogroup"] > div {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4em 1.4em;
+    }
+
+    .fm-left-out {
+        margin: 0.4em 0 0;
+        font-size: 0.85em;
+        color: var(--w-color-grey-400);
+    }
+
     .fm-incomplete {
         display: inline-block;
         margin-top: 0.4em;
@@ -175,7 +191,7 @@
     {% blocktrans trimmed %}
         Choose which variable of the collection to publish as each Forti parameter. Rows were
         pre-filled where the names matched. Publishing waits until every row not marked optional is set.
-        Wind is set one way: speed and direction, or its u and v components — not some of each.
+        A row lists only the variables whose unit it can use.
     {% endblocktrans %}
 </p>
 
@@ -211,9 +227,23 @@
             <th scope="col">{% trans "Variable" %}</th>
         </tr>
     </thead>
-    <tbody>
+    {% comment %}
+        Wagtail's own rules controller shows the rows of the way chosen. Without
+        JavaScript every row shows, and the save clears the other way's.
+    {% endcomment %}
+    <tbody data-controller="w-rules" data-action="change->w-rules#resolve">
         {% for row in rows %}
-            <tr>
+            {% if row.way %}
+                <tr class="fm-way">
+                    <th scope="row" id="{{ row.way.auto_id }}_label">{{ row.way.label }}</th>
+                    <td class="fm-feeds">{% trans "The other pair is cleared when you save." %}</td>
+                    <td>
+                        <div role="radiogroup" aria-labelledby="{{ row.way.auto_id }}_label">{{ row.way }}</div>
+                        {% for error in row.way.errors %}<p class="fm-error">{{ error }}</p>{% endfor %}
+                    </td>
+                </tr>
+            {% endif %}
+            <tr{% if row.shown_when %} data-w-rules-target="show" data-w-rules="{{ row.shown_when }}"{% endif %}>
                 {% comment %}
                     A row header carrying the chooser's label, so the select is
                     named by its slot rather than by whatever a screen reader can
@@ -229,6 +259,7 @@
                 <td class="fm-feeds" id="{{ row.field.auto_id }}_helptext">{{ row.field.help_text }}</td>
                 <td class="fm-choice">
                     {{ row.field }}
+                    {% if row.left_out %}<p class="fm-left-out">{{ row.left_out }}</p>{% endif %}
                     {% if row.incomplete %}<span class="fm-incomplete">{{ incomplete_label }}</span>{% endif %}
                     {% for error in row.field.errors %}<p class="fm-error">{{ error }}</p>{% endfor %}
                     {% for concern in row.concerns %}<p class="fm-concern">{{ concern.message }}</p>{% endfor %}
