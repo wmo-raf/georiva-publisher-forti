@@ -31,10 +31,11 @@ would be holding the feature to the wrong claim.
 
 import json
 
+from bs4 import BeautifulSoup
 from django.test import TestCase
 from django.urls import reverse
 
-from georiva.core.models import Unit, Variable
+from georiva.core.models import Collection, Unit, Variable
 from georiva.organisations.testing import dial_org
 from georiva_publisher_forti import forms, readiness
 from georiva_publisher_forti import parameters as params
@@ -87,6 +88,45 @@ class CollectionChooserTests(TestCase):
 
         self.assertIn(forecast.pk, offered)
         self.assertNotIn(rainfall.pk, offered)
+
+    def test_an_internal_collection_is_not_offered(self):
+        working = make_collection(slug="working", visibility=Collection.Visibility.INTERNAL)
+
+        self.assertNotIn(working.pk, self.offered())
+
+    def test_a_publications_own_collection_stays_offered_whatever_became_of_it(self):
+        collection = make_collection()
+        publication = make_publication(collection)
+        for became in ({"is_forecast": False}, {"visibility": Collection.Visibility.INTERNAL}):
+            with self.subTest(became):
+                Collection.objects.filter(pk=collection.pk).update(
+                    **{"is_forecast": True, "visibility": Collection.Visibility.PUBLIC, **became}
+                )
+
+                form = self.client.get(reverse(EDIT_URL, args=[publication.pk])).context["form"]
+
+                self.assertIn(collection.pk, [value.value for value, _ in form.fields["collection"].choices if value])
+
+    def test_public_is_listed_only_for_a_public_collection(self):
+        public = make_collection(slug="open")
+        private = make_collection(slug="closed", visibility=Collection.Visibility.PRIVATE)
+        theirs = make_collection(slug="theirs", org_slug="other-org")
+
+        self.assertEqual(self.public_is_listed_for(reverse(ADD_URL)), {"", str(public.pk)})
+
+        # One that is Public already keeps it listed; another private one does not have it.
+        publication = make_publication(public)
+        Collection.objects.filter(pk=public.pk).update(visibility=Collection.Visibility.PRIVATE)
+        listed = self.public_is_listed_for(reverse(EDIT_URL, args=[publication.pk]))
+        self.assertEqual(listed, {"", str(public.pk)})
+        self.assertFalse(listed & {str(private.pk), str(theirs.pk)})
+
+    def public_is_listed_for(self, url):
+        page = BeautifulSoup(self.client.get(url).content, "html.parser")
+        option = page.select_one('select[name="visibility"] option[value="public"]')
+        self.assertEqual(option["data-w-rules-target"], "show")
+        self.assertIsNotNone(option.find_parent(attrs={"data-controller": "w-rules"}).select_one("#id_collection"))
+        return set(json.loads(option["data-w-rules"])["collection"])
 
     def test_another_organisations_forecast_collection_is_not_offered(self):
         """The forecast filter narrows the organisation's collections — it does

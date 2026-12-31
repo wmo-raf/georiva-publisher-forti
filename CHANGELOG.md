@@ -10,6 +10,20 @@
   or u and v. The other two are cleared on save. A publication holding some of
   each shows all four until one is chosen.
 
+### The area saved is the one on screen
+
+- On the Area panel, going back to Country or Collection item writes the choice
+  still shown there. It kept the area another way had set since, so the page
+  named one country and saved a different area.
+- Changing the collection while "Catalog boundary" is chosen no longer leaves the
+  old catalog's box behind the country shown.
+
+### The lists offer what can be published
+
+- An internal collection is not listed: it was refused on save.
+- "Public" is not listed for a private collection. What a publication already has
+  is always listed.
+
 ### The model list says which data a model is made from
 
 `GET /api/forecast/` gives each model's `catalog` and `collection`, by slug. A
