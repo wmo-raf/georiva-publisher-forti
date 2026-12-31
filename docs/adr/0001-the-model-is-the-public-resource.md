@@ -204,7 +204,8 @@ branch.
 
 ### What the listing says about a model
 
-`model`, `title`, `visibility`, `bbox`, `reference_time`, `parameters` — what
+`model`, `title`, `catalog`, `collection`, `visibility`, `bbox`,
+`reference_time`, `parameters` — what
 somebody choosing a model or checking coverage has to know, and nothing else.
 
 `title` is the **catalog's** name because the slug is the catalog's slug: D17's
@@ -215,9 +216,15 @@ would call a model, so the name and the name it is asked by come off one object.
 which appear nowhere in the document a consumer reads.
 
 Absent on purpose: the version, the grid id, the point and step counts, the build
-status, the collection and catalog slugs, the organisation. Those answer "is the
-pipeline healthy", which is the verification panel's question (D23) and an
-operator's, not a consumer's.
+status, the organisation. Those answer "is the pipeline healthy", which is the
+verification panel's question (D23) and an operator's, not a consumer's.
+
+**Amended 2026-12-31.** `catalog` and `collection` were on that list too, and are
+now given. Which data a model is made from is a consumer's question after all: the
+forecast viewer shows a collection's maps with a model's weather symbols over them,
+and without these an operator had to know which model belonged to which collection.
+They reveal nothing new, because a model is listed only to a caller who may see its
+collection.
 
 ## Alternatives considered
 

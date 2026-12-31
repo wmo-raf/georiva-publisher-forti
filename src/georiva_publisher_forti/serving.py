@@ -293,10 +293,14 @@ def describe(publication) -> dict:
     D17 says the listing returns "the models the caller may see" and no more, so
     what is here is what somebody choosing a model or checking coverage has to
     know, and nothing that describes how the instance is run. Absent on purpose:
-    the version, the grid id, the point and step counts, the build status, the
-    collection and catalog slugs and the owning organisation. Those answer "is
-    the pipeline healthy", which is M5.8's read-only panel and an operator's
-    question, not a consumer's.
+    the version, the grid id, the point and step counts, the build status and
+    the owning organisation. Those answer "is the pipeline healthy", which is
+    M5.8's read-only panel and an operator's question, not a consumer's.
+
+    ``catalog`` and ``collection`` name the data the model is made from, by the
+    slugs STAC and ``/api/runs/`` ask for it by, so a consumer showing both can
+    pair them. They tell nobody anything new: a model is listed only to a caller
+    who may see its collection (:meth:`~.models.FortiPublicationQuerySet.visible_to`).
 
     ``title`` is the **catalog's** name because the slug is the catalog's slug:
     D17's reason for prefilling from it is that ``Catalog`` is already the thing
@@ -321,6 +325,8 @@ def describe(publication) -> dict:
     return {
         "model": publication.slug,
         "title": publication.collection.catalog.name,
+        "catalog": publication.collection.catalog.slug,
+        "collection": publication.collection.slug,
         "visibility": publication.effective_visibility,
         "bbox": list(publication.bbox),
         "reference_time": publication.published_reference_time,
